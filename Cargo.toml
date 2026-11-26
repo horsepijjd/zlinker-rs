@@ -1,0 +1,18 @@
+[package]
+name = "zlinker-rs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+publish = false
+default-run = "zlinker-rs"
+autobins = false
+
+[[bin]]
+name = "zlinker-private"
+path = "src/main.rs"
+
+[[bin]]
+name = "zlinker-rs"
+path = "src/bin/zlinker-rs.rs"
+test = false
+bench = false

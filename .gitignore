@@ -1,0 +1,7 @@
+/target/
+/zlinker.conf
+/messages.properties
+/zlinker-state.txt
+*.exe
+*.pyc
+__pycache__/

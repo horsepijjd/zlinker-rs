@@ -1,0 +1,12 @@
+name: Linux
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --offline
+      - run: cargo build --release --locked --offline
+      - run: python3 -B test-messages.py

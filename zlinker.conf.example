@@ -1,0 +1,55 @@
+# Copy to zlinker.conf and pass its path with --config.
+max_users=128
+# Exclusive upper bounds. Occupied IDs are skipped when a counter wraps.
+user_ids=65536
+game_ids=65536
+ignore_limit=64
+# Invalid names at login. Choose retry, kick or ban.
+bad_name=retry
+# Copy messages.properties.example to messages.properties to customize replies.
+# messages=messages.properties
+# Set false to reserve digits-only names. #123 always means user ID 123.
+numeric_nicks=true
+# off, rom_rooms (rooms created by loading a ROM), or all
+rom_transfer=off
+# Require an assigned cartridge locally unless the room and client both enable transfer.
+require_rom=true
+ready=false
+lock_rom=true
+no_states=false
+
+# List the allowed game modes. TCP and UDP here are direct game modes.
+modes=normal,chat,tcp,udp
+default_mode=normal
+
+# Creator settings inherited by new connections and copied to new rooms.
+default_players=5
+default_password=
+default_connection=ANY
+default_states=ON
+default_rom_transfer=off
+default_same_delay=on
+default_save=1
+default_startmode=ME
+# Omit for automatic latency estimation.
+# default_delay=3
+
+# Probe interval, unanswered-probe deadline and idle-session limit in seconds.
+ping_seconds=15
+timeout_seconds=45
+idle_seconds=900
+
+# One exact client IP per admin line. People sharing an IP share its privileges.
+# admin=192.0.2.17
+mod_ban_seconds=86400
+silence=true
+mod_verify=true
+mod_announce=false
+# Relative to this config. Use a separate state file per server process.
+state=zlinker-state.txt
+
+# Set the URL to publish automatically. The directory checks this server's TCP port.
+master_enabled=true
+master_name=ZSNES server
+# master_url=https://directory.example.org/heartbeat
+# A prearranged master_token is only needed for a registry-assigned DNS name.
