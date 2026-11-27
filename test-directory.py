@@ -41,8 +41,19 @@ def main():
                 raise AssertionError("unapproved server was published")
             except HTTPError as e:
                 assert e.code == 403
+            heartbeat = url+"/heartbeat"
+            legacy = token.encode()+b"\n1\n"
+            with urlopen(Request(heartbeat, data=legacy), timeout=3) as response:
+                assert response.status == 204
+            old = json.load(urlopen(url+"/api/v1/servers", timeout=3))[0]
+            assert old["users"] == 1 and old["user_limit"] is None and old["total_games"] is None
+            try:
+                urlopen(Request(heartbeat, data=legacy, headers={"X-ZBattle-Stats": "0 1"}), timeout=3)
+                raise AssertionError("invalid capacity accepted")
+            except HTTPError as error:
+                assert error.code == 400
             cfg = work/"server.conf"
-            cfg.write_text("master_url="+url+"/heartbeat\nmaster_token="+token+"\n")
+            cfg.write_text("master_url="+url+"/heartbeat\nmaster_token="+token+"\nmax_users=32\n")
             exe = args.server.resolve()
             server = subprocess.Popen([str(exe),"--config",str(cfg),"--bind","127.0.0.1:0"],
                                       cwd=td,stdout=subprocess.PIPE)
@@ -59,9 +70,12 @@ def main():
                 sock.sendall(b"ID\xde136 \x01\x01\x02ALICE>/CREATE CART <TEST>\0\x02ALICE>/CON UDP\0")
                 body=wait("/games", b"zsnes://[::1]:7845/game/0/udp")
                 assert b"CART &lt;TEST&gt;" in body and b"CART <TEST>" not in body
-                assert b"Loopback SNES" in wait("/", b"Online servers")
+                assert b"<td>[::1]:7845<td>" in body
+                assert b"Loopback SNES" in wait("/servers", b"<td>1/32<td>1")
                 sock.sendall(b"\x02ALICE>/PW LOCKED\0")
                 wait("/games",b"CART &lt;TEST&gt;",False)
+                stats = json.loads(wait("/api/v1/servers", b'"waiting": 0'))[0]
+                assert stats["user_limit"] == 32 and stats["total_games"] == 1
             print("Verified authenticated publication, rejected unknown publisher, escaped names, UDP game links and removal of private rooms.")
         finally:
             for process in (server,master):

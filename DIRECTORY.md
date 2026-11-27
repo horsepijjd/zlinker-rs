@@ -2,7 +2,7 @@
 
 In the ZBattle II checkout, run `python3 zbattle.py --host 0.0.0.0 --port 8080 --config config.example.json` with Python 3.7 or later. HTTP serves the directory and heartbeat endpoint. Native netplay uses port 7846 by default.
 
-`/` shows servers and `/games` shows waiting games. `/api/v1` returns a JSON object containing `servers` and `games`. `/api/v1/servers` and `/api/v1/games` return those arrays individually. A game includes its room ID, name, server, host, port, address, player count, limit, version, transport and launch URL. Room IDs are local to each server. Full, started and password-protected games are excluded.
+ZBattle II offers `/servers`, `/games` and `/both`, with a configurable default at `/`. `/api/v1` returns a JSON object containing `servers` and `games`. `/api/v1/servers` and `/api/v1/games` return those arrays individually. The server list shows occupancy against `max_users` and the total number of rooms currently held by the server. Waiting game details include the address and port. Full, started and password-protected games count toward the total and are omitted from the waiting list. Room IDs are local to each server.
 
 Open the master address and netplay port in ZSNES. The enhanced browser supports double-click, Enter, **Connect**, **Waiting/Servers**, **Refresh** and **Close**. Stock clients use chat commands `SERVERS`, `WAITING`, `R` and `MORE`. Press Space then Enter for the next page on clients that suppress empty lines. `web`, `api`, `enhanced`, `classic`, `tcp`, `udp` and `automatic` independently enable each interface or registration mode.
 

@@ -30,7 +30,7 @@ default_states=ON
 default_rom_transfer=off
 default_same_delay=on
 default_save=1
-default_startmode=ME
+default_startmode=HOST
 # Omit for automatic latency estimation.
 # default_delay=3
 

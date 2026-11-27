@@ -240,7 +240,7 @@ fn configured_room_defaults_are_copied_to_each_session_and_new_room() {
     assert!(settings.force_rom && !settings.same_delay);
     assert_eq!(s.room(0).unwrap().owner, None);
     assert_eq!(s.users[&0].personal_delay, 9);
-    cmd(&mut s, 0, "/STARTMODE ME");
+    cmd(&mut s, 0, "/STARTMODE HOST");
     cmd(&mut s, 0, "/L");
     cmd(&mut s, 0, "/CREATE NEXT");
     cmd(&mut s, 1, "/CREATE INDEPENDENT");
@@ -268,6 +268,19 @@ fn startmode_enforces_guest_and_creator_rom_load_and_start() {
     cmd(&mut s, 0, "/STARTMODE ANY");
     cmd(&mut s, 1, "/S");
     assert_eq!(s.room(0).unwrap().loading.as_ref().unwrap().initiator, 1);
+}
+
+#[test]
+fn startmode_host_is_reported_in_help_and_game_info() {
+    let mut s = setup(1);
+    cmd(&mut s, 0, "/HELP STARTMODE");
+    assert!(drain(&mut s, 0).contains("/STARTMODE HOST|ANY|NONE"));
+    cmd(&mut s, 0, "/STARTMODE INVALID");
+    assert!(drain(&mut s, 0).contains("USE /STARTMODE HOST, ANY OR NONE"));
+    cmd(&mut s, 0, "/STARTMODE HOST");
+    cmd(&mut s, 0, "/CREATE HOST ROOM");
+    cmd(&mut s, 0, "/GAMEINFO");
+    assert!(drain(&mut s, 0).contains("STARTMODE HOST"));
 }
 
 #[test]
@@ -322,8 +335,10 @@ fn direct_room_keeps_two_seats_and_only_admits_one_guest() {
     let nonce = ticket.split_whitespace().last().unwrap();
     s.direct_packet(0, format!("H{nonce}").as_bytes());
     s.direct_packet(1, format!("G{nonce}").as_bytes());
-    assert!(drain(&mut s, 0).contains("PT\0"));
-    assert!(drain(&mut s, 1).contains("PT\0"));
+    for id in [0, 1] {
+        let packets = drain(&mut s, id);
+        assert!(packets.contains("PS ME\0") && packets.contains("PT\0"));
+    }
     assert_eq!(s.games[&0].settings.max, 2);
     assert!(!s.master_report().contains("DIRECT ROOM"));
     cmd(&mut s, 2, "/G PS");

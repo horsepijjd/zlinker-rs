@@ -43,7 +43,7 @@ Set these options in the lobby to choose your defaults for rooms you create duri
 | `/KICK user`, `/ROOMBAN user` | Return a player to the lobby. A room ban also blocks their IP from rejoining this room. A creator with regular user privileges may also type `/BAN user`. |
 | `/SAVE seat` | Select the starting SRAM by join order, beginning at 1. **Local** selects the creator, **Remote** selects seat 2, and **None** clears starting SRAM. Each emulator still writes saves to its own configured directory. |
 | `/STATE ON\|OFF\|NONE` | Allow state transfer for everyone, the creator only, or nobody. Server-wide `no_states=true` enforces NONE. |
-| `/STARTMODE ME\|ANY\|NONE` | Let only the creator, any room member, or nobody load a ROM or start the game. |
+| `/STARTMODE HOST\|ANY\|NONE` | Let only the host, any room member, or nobody load a ROM or start the game. |
 | `/ROM ON\|OFF` | Enable or disable missing-ROM delivery for the room within the server's `rom_transfer` policy. |
 | `/SAMEDELAY ON\|OFF`, `/DELAY 1–19` | Use the creator's delay or give each enhanced participant control of their own input delay. The creator controls the back buffer. |
 

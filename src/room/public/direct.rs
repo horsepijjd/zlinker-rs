@@ -190,7 +190,14 @@ impl Server {
             self.broker.pairs.remove(&n);
             let game = self.games.get_mut(&n).unwrap();
             game.direct_handoff = true;
-            let policy = format!("PS {}", game.settings.start_mode.name());
+            // Released direct clients identify the host-only policy by the ME wire token.
+            let start_mode = game.settings.start_mode;
+            let wire_mode = if start_mode == StartMode::Host {
+                "ME"
+            } else {
+                start_mode.name()
+            };
+            let policy = format!("PS {wire_mode}");
             for peer in [guest, host] {
                 self.view(peer, &policy);
                 self.view(peer, "PT");

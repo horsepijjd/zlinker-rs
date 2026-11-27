@@ -53,7 +53,7 @@ impl GameMode {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartMode {
-    Me,
+    Host,
     Any,
     None,
 }
@@ -61,14 +61,14 @@ pub enum StartMode {
 impl StartMode {
     pub fn name(self) -> &'static str {
         match self {
-            Self::Me => "ME",
+            Self::Host => "HOST",
             Self::Any => "ANY",
             Self::None => "NONE",
         }
     }
 
     pub fn allows(self, creator: bool) -> bool {
-        self == Self::Any || self == Self::Me && creator
+        self == Self::Any || self == Self::Host && creator
     }
 }
 
@@ -94,7 +94,7 @@ impl Default for RoomSettings {
             force_rom: false,
             same_delay: true,
             save_seat: 1,
-            start_mode: StartMode::Me,
+            start_mode: StartMode::Host,
         }
     }
 }
@@ -119,10 +119,10 @@ impl RoomSettings {
                 arg.parse().ok().filter(|v| (1..=5).contains(v)).ok_or("USE /SAVE SEAT (1-5) OR NONE")?
             },
             "/STARTMODE" => self.start_mode = match upper.as_str() {
-                "ME" => StartMode::Me,
+                "HOST" | "ME" => StartMode::Host,
                 "ANY" => StartMode::Any,
                 "NONE" => StartMode::None,
-                _ => return Err("USE /STARTMODE ME, ANY OR NONE"),
+                _ => return Err("USE /STARTMODE HOST, ANY OR NONE"),
             },
             _ => return Err(invalid),
         }

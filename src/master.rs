@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 pub struct Publisher {
     proof: Option<(String, String)>,
-    reports: SyncSender<String>,
+    reports: SyncSender<(String, usize)>,
     next: Instant,
     last_sent: Instant,
-    previous: Option<String>,
+    previous: Option<(String, usize)>,
 }
 impl Publisher {
     pub fn start(cfg: &Config, port: u16) -> Option<Self> {
@@ -30,9 +30,10 @@ impl Publisher {
             Some((nonce, key)) => format!("AUTO\t{port}\t{}\t{nonce}\t{key}", cfg.master_name),
             None => cfg.master_token.clone()?,
         };
-        let (reports, queue) = sync_channel::<String>(1);
+        let user_limit = cfg.max_users;
+        let (reports, queue) = sync_channel::<(String, usize)>(1);
         std::thread::spawn(move || {
-            for report in queue {
+            for (report, games) in queue {
                 let result = (|| -> std::io::Result<bool> {
                     let mut child = Command::new("curl")
                         .args([
@@ -44,6 +45,8 @@ impl Publisher {
                             "6",
                             "--proto",
                             "=https,http",
+                            "--header",
+                            &format!("X-ZBattle-Stats: {user_limit} {games}"),
                             "--data-binary",
                             "@-",
                             "--url",
@@ -83,7 +86,7 @@ impl Publisher {
             return;
         }
         self.next = t + Duration::from_secs(2);
-        let snapshot = room.master_report();
+        let snapshot = (room.master_report(), room.game_count());
         if self.previous.as_ref() == Some(&snapshot) && t - self.last_sent < Duration::from_secs(20)
         {
             return;

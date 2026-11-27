@@ -587,7 +587,7 @@ impl Server {
         if let Err(message) = settings.set(command, arg) {
             self.say(id, match message {
                 "USE /ROM ON OR OFF" => "notice.rom_syntax",
-                "USE /STARTMODE ME, ANY OR NONE" => "notice.startmode_syntax",
+                "USE /STARTMODE HOST, ANY OR NONE" => "notice.startmode_syntax",
                 "USE /SAVE SEAT (1-5) OR NONE" => "notice.use_save_seat_1_5_or_none",
                 _ => "notice.invalid_or_disabled_room_setting",
             });

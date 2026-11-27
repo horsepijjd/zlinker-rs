@@ -210,6 +210,9 @@ impl Server {
     pub fn limit(&self) -> usize {
         self.config.as_ref().map_or(16, |c| c.max_users)
     }
+    pub fn game_count(&self) -> usize {
+        self.games.len()
+    }
     pub fn connect(&mut self, id: Id, addr: SocketAddr, udp: bool) -> bool {
         if self
             .acl
