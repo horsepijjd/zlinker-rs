@@ -20,9 +20,9 @@ impl Server {
                 "op-game #{} {} | {}/{} | {}",
                 n,
                 g.name,
-                g.seats.len(),
+                g.player_count(),
                 g.settings.max,
-                if self.rooms[&Place::Game(n)].locked {
+                if self.game_started(n) {
                     "STARTED"
                 } else {
                     "OPEN"

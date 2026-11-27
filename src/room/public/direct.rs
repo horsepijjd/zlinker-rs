@@ -188,8 +188,9 @@ impl Server {
         if p.host_ok && p.guest_ok {
             let guest = p.guest;
             self.broker.pairs.remove(&n);
-            self.games.get_mut(&n).unwrap().settings.max = 1;
-            let policy = format!("PS {}", self.games[&n].settings.start_mode.name());
+            let game = self.games.get_mut(&n).unwrap();
+            game.direct_handoff = true;
+            let policy = format!("PS {}", game.settings.start_mode.name());
             for peer in [guest, host] {
                 self.view(peer, &policy);
                 self.view(peer, "PT");

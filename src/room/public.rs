@@ -54,6 +54,7 @@ struct Game {
     rom: Option<Vec<u8>>,
     settings: RoomSettings,
     direct: Option<(bool, u16)>,
+    direct_handoff: bool,
     chat: bool,
     per_vblank: bool,
     banned: BTreeSet<IpAddr>,
@@ -174,8 +175,7 @@ impl Server {
         );
         for (n, g) in &self.games {
             let room = &self.rooms[&Place::Game(*n)];
-            if !room.locked
-                && g.seats.len() < g.settings.max
+            if self.has_open_seat(*n)
                 && g.settings.password.is_empty()
                 && (room.occupied() | room.disabled_pads) != 31
             {
@@ -476,7 +476,7 @@ impl Server {
         self.view(id, "C");
         for n in self.games.keys().copied().collect::<Vec<_>>() {
             let g = &self.games[&n];
-            let status = if self.rooms[&Place::Game(n)].locked {
+            let status = if self.game_started(n) {
                 "Playing"
             } else {
                 "Waiting"
@@ -484,7 +484,7 @@ impl Server {
             let line = format!(
                 "+{n}\t{}\t{}/{}\t{status}\t{}\t{}",
                 g.name,
-                g.seats.len(),
+                g.player_count(),
                 g.settings.max,
                 self.name(g.creator),
                 version_label(&self.users[&g.creator].version)
@@ -595,8 +595,8 @@ impl Server {
             self.message("report.creator", &[&self.name(g.creator)]),
             self.message("report.version", &[&version_label(&host.version)]),
             self.message("report.connection", &[&g.connection()]),
-            self.message("report.status", &[&self.private.messages.text(if r.locked { "report.started" } else { "report.open" })]),
-            self.message("report.players", &[&g.seats.len(), &g.settings.max]),
+            self.message("report.status", &[&self.private.messages.text(if self.game_started(n) { "report.started" } else { "report.open" })]),
+            self.message("report.players", &[&g.player_count(), &g.settings.max]),
             self.message("report.rom", &[&g.rom
                     .as_deref()
                     .map(String::from_utf8_lossy)
@@ -643,6 +643,15 @@ impl Server {
             _ => None,
         }
     }
+    fn game_started(&self, n: u32) -> bool {
+        self.rooms[&Place::Game(n)].locked || self.games[&n].direct_handoff
+    }
+    fn has_open_seat(&self, n: u32) -> bool {
+        let game = &self.games[&n];
+        !self.game_started(n)
+            && !self.broker.pairs.contains_key(&n)
+            && game.player_count() < game.settings.max
+    }
     fn allows(&self, id: Id, g: u32) -> bool {
         let u = &self.users[&id];
         let game = &self.games[&g];
@@ -651,10 +660,8 @@ impl Server {
             && (self.room(id).unwrap().players[&id].extended
                 || (self.room(id).unwrap().players[&id].pads & (r.occupied() | r.disabled_pads))
                     == 0)
-            && (game.direct.is_none()
-                || (u.cart_pref.is_some() && !self.broker.pairs.contains_key(&g)))
-            && !r.locked
-            && game.seats.len() < game.settings.max
+            && (game.direct.is_none() || u.cart_pref.is_some())
+            && self.has_open_seat(g)
             && !game.banned.contains(&u.ip)
             && r.version == Some(u.version)
             && r.occupied() | r.disabled_pads != 31
@@ -676,8 +683,7 @@ impl Server {
                 && (self.game(id) == Some(n)
                     || (id != OPERATOR && !self.allows(id, n))
                     || !g.settings.password.is_empty()
-                    || self.rooms[&Place::Game(n)].locked
-                    || g.seats.len() >= g.settings.max)
+                    || !self.has_open_seat(n))
             {
                 continue;
             }
@@ -689,8 +695,8 @@ impl Server {
                     'R' => g.name.clone(),
                     'U' => self.name(g.creator).to_string(),
                     'V' => version_label(&host.version),
-                    'P' => format!("{}/{}", g.seats.len(), g.settings.max),
-                    'S' => self.message(if self.rooms[&Place::Game(n)].locked { "report.started" } else { "report.open" }, &[]),
+                    'P' => format!("{}/{}", g.player_count(), g.settings.max),
+                    'S' => self.message(if self.game_started(n) { "report.started" } else { "report.open" }, &[]),
                     'T' if g.direct.is_some() || g.chat || g.settings.con != "ANY" => g.connection(),
                     'Q' => self.message(if g.settings.password.is_empty() { "report.password_no" } else { "report.password_yes" }, &[]),
                     'W' if !g.settings.same_delay => self.message("report.individual", &[]),
@@ -838,6 +844,7 @@ impl Server {
                 rom,
                 settings,
                 direct,
+                direct_handoff: false,
                 chat: self.users[&id].game_mode == GameMode::Chat,
                 per_vblank: false,
                 banned: BTreeSet::new(),
@@ -1068,6 +1075,10 @@ impl Server {
 }
 
 impl Game {
+    fn player_count(&self) -> usize {
+        self.seats.len() + usize::from(self.direct_handoff)
+    }
+
     fn connection(&self) -> String {
         match self.direct {
             Some((udp, port)) => format!("P2P {} {port}", if udp { "UDP" } else { "TCP" }),

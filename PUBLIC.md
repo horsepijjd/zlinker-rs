@@ -69,7 +69,7 @@ On public servers the default probe interval is 15 seconds, and an unanswered pr
 
 Use `/MODE NORMAL` for room creation by ROM load. `/MODE CHAT` starts the selected ROM as a solo session while you stay in the lobby. `/MODE TCP [port]` and `/MODE UDP [port]` advertise a two-player direct game. The default port is 7845. `/MODE UDP 28745` uses UDP port 28745. Allow incoming traffic on the chosen port. The server verifies the host before advertising the room. A guest who passes the room's access and password checks must also reach the host. Both clients switch to the verified socket after the pre-handshake succeeds.
 
-The server sets allowed modes with `modes=normal,chat,tcp,udp` and the initial mode with `default_mode`. `/MODE P2P TCP [port]` and `/MODE P2P UDP [port]` are also accepted. After starting any game, restart ZSNES before creating a direct game.
+The server sets allowed modes with `modes=normal,chat,tcp,udp` and the initial mode with `default_mode`. `/MODE P2P TCP [port]` and `/MODE P2P UDP [port]` are also accepted. Direct rooms have two seats, one for the creator and one for a guest. After starting any game, restart ZSNES before creating a direct game.
 
 Type a room password in **PW** before using **JOIN**, Enter or double-click. Open rooms ignore the password. Use `#123` to address user ID 123, or `123` to address the nickname first. `numeric_nicks=false` rejects digits-only names.
 

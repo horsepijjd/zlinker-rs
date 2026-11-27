@@ -292,6 +292,48 @@ fn played_client_cannot_switch_to_or_create_direct_games_after_reconnect() {
     assert!(s.games.is_empty());
 }
 
+#[test]
+fn direct_room_keeps_two_seats_and_only_admits_one_guest() {
+    let mut s = setup(3);
+    for id in 0..3 {
+        s.receive(id, b"\x3a\x02\0C\0").unwrap();
+    }
+    cmd(&mut s, 0, "/P 5");
+    cmd(&mut s, 0, "/MODE P2P UDP 27886");
+    s.finish_game(0, "DIRECT ROOM", None);
+    cmd(&mut s, 0, "/P 3");
+    assert_eq!(s.games[&0].settings.max, 2);
+    assert!(s.master_report().contains("0\t1\t2\t138n\tUDP\tDIRECT ROOM"));
+
+    cmd(&mut s, 1, "/J 0");
+    let guest = drain(&mut s, 1);
+    let ticket = guest.split("PK UDP ").nth(1).unwrap().split('\0').next().unwrap();
+    let nonce = ticket.split_whitespace().last().unwrap();
+    assert!(!s.master_report().contains("DIRECT ROOM"));
+    cmd(&mut s, 2, "/J 0");
+    assert!(!drain(&mut s, 2).contains("PK UDP "));
+    assert_eq!(s.broker.pairs[&0].guest, 1);
+
+    s.direct_packet(1, format!("X{nonce}").as_bytes());
+    assert!(s.master_report().contains("DIRECT ROOM"));
+    cmd(&mut s, 1, "/J 0");
+    let guest = drain(&mut s, 1);
+    let ticket = guest.split("PK UDP ").nth(1).unwrap().split('\0').next().unwrap();
+    let nonce = ticket.split_whitespace().last().unwrap();
+    s.direct_packet(0, format!("H{nonce}").as_bytes());
+    s.direct_packet(1, format!("G{nonce}").as_bytes());
+    assert!(drain(&mut s, 0).contains("PT\0"));
+    assert!(drain(&mut s, 1).contains("PT\0"));
+    assert_eq!(s.games[&0].settings.max, 2);
+    assert!(!s.master_report().contains("DIRECT ROOM"));
+    cmd(&mut s, 2, "/G PS");
+    let report = drain(&mut s, 2);
+    assert!(report.contains("2/2 STARTED"), "{report:?}");
+    cmd(&mut s, 2, "/J 0");
+    assert!(!drain(&mut s, 2).contains("PK UDP "));
+    assert!(s.broker.pairs.is_empty());
+}
+
 fn cmd(s: &mut Server, id: Id, body: &str) {
     let mut msg = vec![if s.playing(id) { 4 } else { 2 }];
     msg.extend(format!("P{id}>{body}\0").bytes());
