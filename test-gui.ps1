@@ -5,9 +5,11 @@ param([string]$ServerExe = "$PSScriptRoot/zlinker-private.exe",
       [string]$ScreenshotDir)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
-$consolePath = Join-Path $PSScriptRoot 'ZLinkerConsole.exe'
+$checkout = (Resolve-Path -LiteralPath $PSScriptRoot).Path
+$consolePath = Join-Path $checkout 'ZLinkerConsole.exe'
 if (!(Test-Path -LiteralPath $consolePath)) {
-    & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe "/out:$consolePath" "$PSScriptRoot/ZLinkerConsole.cs"
+    $source = Join-Path $checkout 'ZLinkerConsole.cs'
+    & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe "/out:$consolePath" $source
     if ($LASTEXITCODE) { throw 'ZLinkerConsole build failed' }
 }
 [void][Reflection.Assembly]::LoadFrom((Resolve-Path -LiteralPath $consolePath).Path)
