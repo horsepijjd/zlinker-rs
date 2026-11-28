@@ -1,6 +1,7 @@
 // The legacy transport has independent sequence spaces for reliable lobby/save
 // bytes (8 bits) and gameplay frames (16 bits, with history and gap repair).
 use crate::room::{public::Server as Room, Id};
+use crate::logging;
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, ErrorKind};
 use std::net::{SocketAddr, UdpSocket};
@@ -42,10 +43,7 @@ fn transmit(socket: &UdpSocket, dest: SocketAddr, monitor: bool, msg: &[u8]) -> 
     match socket.send_to(msg, dest) {
         Ok(n) => {
             if monitor {
-                eprintln!(
-                    "traffic UDP sent {n} bytes to {dest}, header {:?}",
-                    &msg[..n.min(6)]
-                );
+                logging::traffic(format_args!("traffic UDP sent {n} bytes to {dest}"));
             }
             Ok(())
         }

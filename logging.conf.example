@@ -1,0 +1,17 @@
+# Set logging=logging.conf in zlinker.conf or pass --log-config logging.conf.
+level=info
+console=true
+# Relative to this file. Leave blank for console-only logging.
+file=logs/zlinker.log
+# Public and private-server room chat text. Private /MSG contents stay out of logs.
+chat=false
+# Rotate at 10 MiB or at the next UTC day boundary when a new event is written.
+# Set either limit to 0 to disable that rollover trigger.
+rotate_bytes=10485760
+rotate_seconds=86400
+# Zero disables the corresponding count or age limit.
+keep_files=10
+keep_days=30
+compress=true
+# Optional gzip-compatible executable. By default ZLinker uses PowerShell on Windows and gzip elsewhere.
+# gzip_program=gzip

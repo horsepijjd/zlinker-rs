@@ -1,4 +1,5 @@
 use crate::room::public::{config::Config, Server};
+use crate::logging::{self, Level};
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{sync_channel, SyncSender};
@@ -19,7 +20,7 @@ impl Publisher {
         let url = cfg.master_url.clone()?;
         let proof = if cfg.master_token.is_none() {
             let bytes = random_bytes()
-                .map_err(|e| eprintln!("directory randomness: {e}"))
+                .map_err(|e| logging::event(Level::Error, format_args!("directory randomness: {e}")))
                 .ok()?;
             let hex = |s: &[u8]| s.iter().map(|b| format!("{b:02x}")).collect::<String>();
             Some((hex(&bytes[..16]), hex(&bytes[16..])))
@@ -54,6 +55,7 @@ impl Publisher {
                         ])
                         .stdin(Stdio::piped())
                         .stdout(Stdio::null())
+                        .stderr(Stdio::null())
                         .spawn()?;
                     let written = writeln!(
                         child.stdin.take().unwrap(),
@@ -64,7 +66,7 @@ impl Publisher {
                     Ok(written.is_ok() && status.success())
                 })();
                 if !matches!(result, Ok(true)) {
-                    eprintln!("master directory update failed: check URL, token and curl");
+                    logging::event(Level::Warn, format_args!("master directory update failed: check URL, token and curl"));
                 }
             }
         });

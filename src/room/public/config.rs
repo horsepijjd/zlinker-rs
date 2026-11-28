@@ -132,6 +132,16 @@ impl RoomSettings {
 
 pub struct Config {
     pub messages: Option<PathBuf>,
+    pub logging: Option<PathBuf>,
+    pub chat_flood_seconds: u64,
+    pub create_game_flood_seconds: u64,
+    pub join_flood_limit: usize,
+    pub join_flood_seconds: u64,
+    pub max_chat_length: usize,
+    pub max_game_chat_length: usize,
+    pub max_user_name_length: usize,
+    pub max_game_name_length: usize,
+    pub max_games: usize,
     pub modes: BTreeSet<String>,
     pub default_mode: GameMode,
     pub room_defaults: RoomSettings,
@@ -166,6 +176,16 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             messages: None,
+            logging: None,
+            chat_flood_seconds: 0,
+            create_game_flood_seconds: 0,
+            join_flood_limit: 0,
+            join_flood_seconds: 10,
+            max_chat_length: 0,
+            max_game_chat_length: 0,
+            max_user_name_length: 0,
+            max_game_name_length: 0,
+            max_games: 0,
             modes: ["NORMAL", "CHAT", "TCP", "UDP"].into_iter().map(String::from).collect(),
             default_mode: GameMode::Normal,
             room_defaults: RoomSettings::default(),
@@ -215,6 +235,16 @@ impl Config {
             let v = v.trim();
             match k.trim() {
                 "messages" if !v.is_empty() => c.messages = Some(path.with_file_name(v)),
+                "logging" => c.logging = (!v.is_empty()).then(|| path.with_file_name(v)),
+                "chat_flood_seconds" => c.chat_flood_seconds = v.parse()?,
+                "create_game_flood_seconds" => c.create_game_flood_seconds = v.parse()?,
+                "join_flood_limit" => c.join_flood_limit = v.parse()?,
+                "join_flood_seconds" => c.join_flood_seconds = v.parse()?,
+                "max_chat_length" => c.max_chat_length = v.parse()?,
+                "max_game_chat_length" => c.max_game_chat_length = v.parse()?,
+                "max_user_name_length" => c.max_user_name_length = v.parse()?,
+                "max_game_name_length" => c.max_game_name_length = v.parse()?,
+                "max_games" => c.max_games = v.parse()?,
                 "modes" => {
                     c.modes = v.split(',').map(|mode| mode.trim().to_ascii_uppercase()).collect();
                     if c.modes.iter().any(|m| !matches!(m.as_str(), "NORMAL" | "CHAT" | "TCP" | "UDP")) {

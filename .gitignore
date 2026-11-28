@@ -1,6 +1,8 @@
 /target/
 /zlinker.conf
 /messages.properties
+/logging.conf
+/logs/
 /zlinker-state.txt
 *.exe
 *.pyc

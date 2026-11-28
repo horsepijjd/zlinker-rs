@@ -4,6 +4,28 @@ use super::*;
 const MAX_CART: u32 = 8 * 1024 * 1024 + 512;
 impl Server {
     pub(super) fn check_join(&mut self, id: Id, n: u32, password: &str) {
+        let cfg = self.config.as_ref().unwrap();
+        let ip = self.users[&id].ip;
+        if cfg.join_flood_limit != 0 && cfg.join_flood_seconds != 0 && self.role(ip) != 2 {
+            let game = self.games.get_mut(&n).unwrap();
+            let now = Instant::now();
+            let repeat = game.last_join.as_mut().filter(|(address, first, _)| {
+                *address == ip && now.duration_since(*first) < Duration::from_secs(cfg.join_flood_seconds)
+            });
+            if let Some((_, _, count)) = repeat {
+                if *count >= cfg.join_flood_limit {
+                    if *count == cfg.join_flood_limit {
+                        *count = count.saturating_add(1);
+                        logging::event(Level::Warn, format_args!("peer {id} hit join flood control for room #{n}"));
+                        self.say(id, "notice.join_flood");
+                    }
+                    return;
+                }
+                *count += 1;
+            } else {
+                game.last_join = Some((ip, now, 1));
+            }
+        }
         let g = &self.games[&n];
         if self.config.as_ref().unwrap().require_rom && self.users[&id].enhanced {
             if let Some(name) = &g.rom {
@@ -27,6 +49,7 @@ impl Server {
             return;
         }
         self.move_lobby(id, Place::Game(n));
+        logging::event(Level::Info, format_args!("peer {id} joined room #{n}"));
         let g = &self.games[&n];
         if g.settings.save_seat > 1 && g.settings.save_seat == g.seats.len() {
             self.set_save(n, Some(id));

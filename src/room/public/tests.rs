@@ -284,6 +284,58 @@ fn startmode_host_is_reported_in_help_and_game_info() {
 }
 
 #[test]
+fn chat_flood_control_shares_a_cooldown_across_chat_commands() {
+    let mut s = setup(3);
+    let cfg = s.config.as_mut().unwrap();
+    cfg.chat_flood_seconds = 2;
+    cfg.max_chat_length = 10;
+    cmd(&mut s, 1, "MESSAGE IS TOO LONG");
+    assert!(drain(&mut s, 1).contains("MESSAGE EXCEEDS THE SERVER LENGTH LIMIT"));
+    cmd(&mut s, 1, "FIRST");
+    cmd(&mut s, 1, "/LME SECOND");
+    cmd(&mut s, 1, "/MSG P2 THIRD");
+    let recipient = drain(&mut s, 2);
+    assert!(recipient.contains("FIRST") && !recipient.contains("SECOND") && !recipient.contains("THIRD"));
+    assert_eq!(drain(&mut s, 1).matches("PLEASE WAIT BEFORE SENDING").count(), 1);
+    s.users.get_mut(&1).unwrap().last_chat = Some((Instant::now() - Duration::from_secs(2), false));
+    cmd(&mut s, 1, "/MSG P2 AFTER");
+    assert!(drain(&mut s, 2).contains("AFTER"));
+}
+
+#[test]
+fn room_creation_and_repeated_joins_respect_configured_limits() {
+    let mut s = setup(3);
+    let cfg = s.config.as_mut().unwrap();
+    cfg.create_game_flood_seconds = 2;
+    cfg.max_game_name_length = 8;
+    cfg.max_games = 1;
+    cfg.join_flood_limit = 2;
+    cfg.join_flood_seconds = 10;
+    cmd(&mut s, 1, "/CREATE LONG ROOM NAME");
+    assert!(drain(&mut s, 1).contains("GAME NAME EXCEEDS"));
+    cmd(&mut s, 1, "/CREATE ONE");
+    cmd(&mut s, 1, "/L");
+    cmd(&mut s, 1, "/CREATE TWO");
+    assert!(s.games.is_empty() && drain(&mut s, 1).contains("PLEASE WAIT BEFORE CREATING"));
+    cmd(&mut s, 0, "/CREATE HOST");
+    cmd(&mut s, 2, "/CREATE ROOM");
+    assert!(drain(&mut s, 2).contains("SERVER GAME LIMIT"));
+    let room = s.game(0).unwrap();
+    let join = format!("/J {room}");
+    for _ in 0..2 {
+        cmd(&mut s, 1, &join);
+        assert_eq!(s.game(1), Some(room));
+        cmd(&mut s, 1, "/L");
+    }
+    cmd(&mut s, 1, &join);
+    assert_eq!(s.game(1), None);
+    assert!(drain(&mut s, 1).contains("PLEASE WAIT BEFORE JOINING"));
+    s.games.get_mut(&room).unwrap().last_join.as_mut().unwrap().1 -= Duration::from_secs(10);
+    cmd(&mut s, 1, &join);
+    assert_eq!(s.game(1), Some(room));
+}
+
+#[test]
 fn played_client_cannot_switch_to_or_create_direct_games_after_reconnect() {
     let mut s = setup(2);
     s.receive(0, b"\x3a\x02\0C\0").unwrap();

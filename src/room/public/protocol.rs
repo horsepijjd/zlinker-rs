@@ -298,6 +298,9 @@ impl Server {
         }
         self.room_mut(id).unwrap().dispatch(id, msg)?;
         if mode == Mode::Lobby && cmd == 229 && self.playing(id) {
+            if let Some(n) = game {
+                logging::event(Level::Info, format_args!("room #{n} started"));
+            }
             for i in self.room(id).unwrap().ids() {
                 self.users.get_mut(&i).unwrap().has_played = true;
             }

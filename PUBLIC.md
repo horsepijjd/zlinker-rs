@@ -13,6 +13,18 @@ Copy [messages.properties.example](messages.properties.example) to `messages.pro
 
 Open **Lobby console** in ZLinkerConsole to see the live user and game lists. Type ordinary text to chat or a slash command to administer the server. For example, `/INFO ALICE` includes the address, and `/STOPGAME 3` closes room 3. Double-click a game or enter `/J 3` to observe it and use its room controls. Use `/L` to return to the lobby. The console occupies no player ID or controller seat. From the console, `/CREATE ALICE Friday` creates a room with connected lobby user ALICE as its creator.
 
+## Flood control
+
+The example configuration enables `chat_flood_seconds` and `create_game_flood_seconds` at two seconds each. The chat cooldown is shared across lobby chat, room chat, `/ME`, `/LME`, `/LMSG`, and `/MSG`. Room creation includes `/CREATE` and creation by loading a ROM. Operators, administrators, and moderators are exempt from these two cooldowns. The repeat-join limit counts consecutive admissions from the same IP in a room over `join_flood_seconds`. Administrators are exempt.
+
+`max_chat_length`, `max_game_chat_length`, `max_user_name_length`, and `max_game_name_length` cap lengths in bytes within existing protocol limits. `max_games` caps simultaneous rooms, including games in progress. Set a limit to `0` to turn it off. Configurations that omit the new limits keep their previous behavior. Flood and length rejection messages can be customized in `messages.properties`.
+
+## Logging
+
+Copy [logging.conf.example](logging.conf.example) to `logging.conf` and set `logging=logging.conf` in `zlinker.conf`. `--log-config FILE` overrides that path and works in both server modes. Console diagnostics go to stderr. Logs can also go to `file`, relative to the logging config. Use one active log file per process. `level` accepts `debug`, `info`, `warn`, `error`, or `off`. Packet sizes are logged at `debug` when packet monitoring is enabled. `chat=true` logs room and lobby chat. Private messages and room passwords are excluded.
+
+File logging rolls over at `rotate_bytes` or on the next write after a `rotate_seconds` boundary. The defaults are 10 MiB and one UTC day. `compress=true` produces gzip archives through Windows PowerShell or the system `gzip`. `gzip_program` can select another gzip-compatible executable. A failed compression leaves the original archive readable. `keep_files` and `keep_days` control deletion by archive count and age, checked at startup and periodically. Both rollover triggers and both retention limits accept `0` to disable that individual setting.
+
 ## Joining and starting a game
 
 Connect through **Netplay → Internet**. A client advertising a version ending in `n`, such as `138n`, receives a nickname request and a silent game-list update. Type `/G` or `/O` to print a list in chat. Other clients appear as **UNKNOWN** until their first chat message. Type `/NICK name` to enter with a free name after a duplicate login. Renaming an admitted user to an occupied name disconnects that user. Nicknames accept one through nine ASCII letters, digits, or the symbols `-_^=+[]`. Matching ignores case. Only an administrator may use an empty name. A successful rename announces the old and new names. Set `bad_name=retry`, `kick` or `ban` to choose how the server handles other disallowed names. Rooms require matching version and sound settings. Legacy unsized SRAM transfers need the exact cartridge size supplied by the operator, for example `--sram-bytes 8192`.

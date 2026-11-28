@@ -393,6 +393,7 @@ impl Server {
                     && !self.users[&other].awaiting_name
                     && !self.users[&other].ignored.contains(&id)
                     && !rest.is_empty()
+                    && self.chat_allowed(id, game.is_none(), rest)
                 {
                     self.tell(other, &self.message("reply.private_message", &[&self.name(id), &rest]));
                 }
@@ -837,6 +838,7 @@ impl Server {
             }
         }
         self.acl = a;
+        logging::event(Level::Info, format_args!("moderation peer {id} applied {c}"));
         if let Some(addr) = kick {
             let affected: Vec<_> = self
                 .users

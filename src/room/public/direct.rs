@@ -198,6 +198,7 @@ impl Server {
                 start_mode.name()
             };
             let policy = format!("PS {wire_mode}");
+            logging::event(Level::Info, format_args!("direct room #{n} handed off to peers {host} and {guest}"));
             for peer in [guest, host] {
                 self.view(peer, &policy);
                 self.view(peer, "PT");

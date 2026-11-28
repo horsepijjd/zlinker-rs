@@ -1,3 +1,4 @@
+mod logging;
 mod master;
 mod messages;
 mod room;
@@ -8,6 +9,7 @@ use room::public::{
     Server,
 };
 use room::Id;
+use logging::Level;
 use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, BufRead, ErrorKind, Read, Write};
@@ -34,7 +36,7 @@ impl Client {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
             Ok(n) => {
                 if monitor {
-                    eprintln!("traffic TCP {id} received {n} bytes, first {}", buf[0]);
+                    logging::traffic(format_args!("traffic TCP {id} received {n} bytes"));
                 }
                 self.last_read = Instant::now();
                 self.input.extend_from_slice(&buf[..n]);
@@ -64,7 +66,7 @@ impl Client {
                     Ok(0) => return Err(ErrorKind::WriteZero.into()),
                     Ok(n) => {
                         if monitor {
-                            eprintln!("traffic TCP {id} sent {n} bytes, first {}", out[0]);
+                            logging::traffic(format_args!("traffic TCP {id} sent {n} bytes"));
                         }
                         out.drain(..n);
                     }
@@ -131,6 +133,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut public = env!("CARGO_BIN_NAME") == "zlinker-rs";
     let mut config_path = None;
     let mut messages_path = None;
+    let mut logging_path = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--public" => public = true,
@@ -142,6 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 public = true;
             }
             "--messages" => messages_path = Some(std::path::PathBuf::from(args.next().ok_or("missing message file")?)),
+            "--log-config" => logging_path = Some(std::path::PathBuf::from(args.next().ok_or("missing logging config")?)),
             "--monitor" => monitor = true,
             "--control" => control = true,
             "--bind" => bind = Some(args.next().ok_or("missing address:port")?),
@@ -153,7 +157,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 legacy_sram = Some(n);
             }
             "-h" | "--help" => {
-                println!("{} [--bind ADDRESS:PORT] [--sram-bytes SIZE] [--monitor] [--control] [--public | --private] [--config FILE] [--messages FILE]", env!("CARGO_BIN_NAME"));
+                println!("{} [--bind ADDRESS:PORT] [--sram-bytes SIZE] [--monitor] [--control] [--public | --private] [--config FILE] [--messages FILE] [--log-config FILE]", env!("CARGO_BIN_NAME"));
                 return Ok(());
             }
             _ => return Err(format!("unexpected argument {arg}").into()),
@@ -169,10 +173,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     socket.set_nonblocking(true)?;
     let port = socket.local_addr()?.port();
     let mut peers = BTreeMap::<SocketAddr, udp::Peer>::new();
-    println!(
-        "ZLinker listening on {} (TCP and UDP)",
-        listener.local_addr()?
-    );
     let mut config = if public {
         Some(if let Some(path) = &config_path {
             Config::read(path)?
@@ -182,6 +182,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    let mut log_settings = logging::Settings::new(monitor);
+    if let Some(path) = logging_path.as_ref().or_else(|| config.as_ref().and_then(|c| c.logging.as_ref())) {
+        log_settings.read(path)?;
+    }
+    let _log_worker = logging::start(log_settings, control)?;
+    let address = listener.local_addr()?;
+    println!("ZLinker listening on {address} (TCP and UDP)");
+    logging::event(Level::Info, format_args!("ZLinker listening on {address} (TCP and UDP)"));
     let mut acl = Acl::default();
     if let Some(c) = &mut config {
         let state = c.state.get_or_insert_with(|| {
@@ -250,13 +258,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     for peer in peers.values() {
                         peer.close(&socket);
                     }
+                    logging::event(Level::Info, format_args!("server stopped by operator"));
                     return Ok(());
                 }
                 _ => Err("unknown operator command"),
             };
+            let command = line.split_whitespace().next().unwrap_or("");
             match result {
-                Ok(()) => eprintln!("applied {line}"),
-                Err(reason) => eprintln!("rejected {line}: {reason}"),
+                Ok(()) => {
+                    eprintln!("applied {line}");
+                    logging::event(Level::Info, format_args!("operator applied {command}"));
+                }
+                Err(reason) => {
+                    eprintln!("rejected {line}: {reason}");
+                    logging::event(Level::Warn, format_args!("operator rejected {command}: {reason}"));
+                }
             }
         }
         match listener.accept() {
@@ -266,7 +282,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             {
                 socket.set_nonblocking(true)?;
                 socket.set_nodelay(true)?;
-                eprintln!("peer {next_id} connected from {addr}");
+                logging::event(Level::Info, format_args!("peer {next_id} connected from {addr} (TCP)"));
                 clients.insert(
                     next_id,
                     Client {
@@ -293,7 +309,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut closed = Vec::new();
         for (&id, client) in &mut clients {
             if let Err(e) = client.poll(&mut room, id, monitor, directory.as_ref()) {
-                eprintln!("peer {id}: {e}");
+                logging::event(if e.kind() == ErrorKind::InvalidData { Level::Warn } else { Level::Info }, format_args!("peer {id}: {e}"));
                 if !room.private_mode() && !room.contains(id) && e.kind() == ErrorKind::InvalidData
                 {
                     room.reject(id, &room.rejection(&e.to_string()));
@@ -328,7 +344,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         );
                         continue;
                     }
-                    eprintln!("peer {next_id} connected from {addr} (UDP)");
+                    logging::event(Level::Info, format_args!("peer {next_id} connected from {addr} (UDP)"));
                     peers.insert(addr, peer);
                     next_id += 1;
                 }
@@ -336,11 +352,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(p) = peers.get_mut(&addr) {
                 p.monitor = monitor;
                 if monitor {
-                    eprintln!(
-                        "traffic UDP {} received {n} bytes, header {:?}",
-                        p.id,
-                        &buf[..n.min(6)]
-                    );
+                    logging::traffic(format_args!("traffic UDP {} received {n} bytes", p.id));
                 }
                 if let Err(e) = p.packet(&socket, &buf[..n], &mut room) {
                     if !room.private_mode()
@@ -351,7 +363,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         p.close(&socket);
                     }
-                    eprintln!("peer {}: {e}", p.id);
+                    logging::event(if e.kind() == ErrorKind::InvalidData { Level::Warn } else { Level::Info }, format_args!("peer {}: {e}", p.id));
                     closed.push(p.id);
                     peers.remove(&addr);
                 }
@@ -362,7 +374,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match p.poll(&socket, &mut room) {
                 Ok(()) => true,
                 Err(e) => {
-                    eprintln!("peer {}: {e}", p.id);
+                    logging::event(Level::Info, format_args!("peer {}: {e}", p.id));
                     closed.push(p.id);
                     false
                 }

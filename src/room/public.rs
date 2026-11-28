@@ -1,4 +1,5 @@
 use super::*;
+use crate::logging::{self, Level};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -47,6 +48,8 @@ struct User {
     admission: Option<(u32, Id, String, Instant)>,
     cart_pref: Option<bool>,
     cart_offset: Option<(u32, bool)>,
+    last_chat: Option<(Instant, bool)>,
+    last_create: Option<(Instant, bool)>,
 }
 struct Game {
     creator: Id,
@@ -59,6 +62,7 @@ struct Game {
     per_vblank: bool,
     banned: BTreeSet<IpAddr>,
     seats: Vec<Id>,
+    last_join: Option<(IpAddr, Instant, usize)>,
 }
 const OPERATOR: Id = Id::MAX;
 pub struct Server {
@@ -333,6 +337,8 @@ impl Server {
                 admission: None,
                 cart_pref: None,
                 cart_offset: None,
+                last_chat: None,
+                last_create: None,
             },
         );
         if enhanced {
@@ -368,9 +374,11 @@ impl Server {
     fn identify(&mut self, id: Id, name: &str) -> bool {
         let n = name.to_ascii_uppercase();
         let admin_blank = n.is_empty() && self.role(self.users[&id].ip) == 2;
+        let cfg = self.config.as_ref().unwrap();
+        let too_long = cfg.max_user_name_length != 0 && n.len() > cfg.max_user_name_length;
         let invalid = !admin_blank
-            && (!valid_name(&n)
-                || !self.config.as_ref().unwrap().numeric_nicks
+            && (too_long || !valid_name(&n)
+                || !cfg.numeric_nicks
                     && n.bytes().all(|c| c.is_ascii_digit()));
         if invalid
             || self
@@ -407,7 +415,9 @@ impl Server {
                         self.acl = acl;
                     }
                 }
-                self.reject(id, &self.message(if invalid {
+                self.reject(id, &self.message(if too_long {
+                        "notice.nick_exceeds_server_limit"
+                    } else if invalid {
                         "notice.invalid_nick_1_9_a_z_0_9_or"
                     } else {
                         "notice.name_unavailable"
@@ -415,7 +425,9 @@ impl Server {
             } else {
                 self.users.get_mut(&id).unwrap().restricted = true;
                 self.view(id, "I");
-                if invalid {
+                if too_long {
+                    self.say(id, "notice.nick_exceeds_server_limit");
+                } else if invalid {
                     self.say(id, "notice.nicks_use_1_9_letters_digits_or");
                 }
                 self.say(id, "notice.name_unavailable_use_nick_name_to_enter");
@@ -428,6 +440,9 @@ impl Server {
         u.name = Some(n);
         u.restricted = false;
         let enhanced = u.enhanced;
+        if first || prior.as_deref() != Some(self.name(id)) {
+            logging::event(Level::Info, format_args!("peer {id} identified as {}", self.name(id)));
+        }
         if enhanced {
             self.view(id, &format!("N{}", self.name(id)));
         }
@@ -721,7 +736,43 @@ impl Server {
             self.tell(id, &self.message("report.line", &[&s]));
         }
     }
+    fn flood_gate(&mut self, id: Id, chat: bool) -> bool {
+        let cfg = self.config.as_ref().unwrap();
+        let seconds = if chat { cfg.chat_flood_seconds } else { cfg.create_game_flood_seconds };
+        if seconds == 0 || id == OPERATOR || self.role(self.users[&id].ip) != 0 {
+            return true;
+        }
+        let user = self.users.get_mut(&id).unwrap();
+        let last = if chat { &mut user.last_chat } else { &mut user.last_create };
+        if let Some((time, warned)) = last {
+            if time.elapsed() < Duration::from_secs(seconds) {
+                if !*warned {
+                    *warned = true;
+                    let kind = if chat { "chat" } else { "game creation" };
+                    logging::event(Level::Warn, format_args!("peer {id} hit {kind} flood control"));
+                    self.say(id, if chat { "notice.chat_flood" } else { "notice.create_game_flood" });
+                }
+                return false;
+            }
+        }
+        *last = Some((Instant::now(), false));
+        true
+    }
+
+    fn chat_allowed(&mut self, id: Id, lobby: bool, text: &str) -> bool {
+        let cfg = self.config.as_ref().unwrap();
+        let limit = if lobby { cfg.max_chat_length } else { cfg.max_game_chat_length };
+        if id != OPERATOR && limit != 0 && text.len() > limit {
+            self.say(id, "notice.chat_exceeds_server_limit");
+            return false;
+        }
+        self.flood_gate(id, true)
+    }
+
     fn broadcast_chat(&mut self, id: Id, lobby: bool, text: &str, action: bool, echo: bool) {
+        if !self.chat_allowed(id, lobby, text) {
+            return;
+        }
         let msg = format!(
             "{}{}{}",
             if action { "*" } else { "" },
@@ -732,6 +783,7 @@ impl Server {
                 format!(">{text}")
             }
         );
+        logging::chat(format_args!("{} chat {msg}", if lobby { "lobby" } else { "room" }));
         self.chat_notice(id, lobby, &msg, echo);
     }
     fn operator_chat(msg: &str) {
@@ -807,6 +859,18 @@ impl Server {
             self.say(id, "notice.no_controllers_available");
             return;
         }
+        let cfg = self.config.as_ref().unwrap();
+        if cfg.max_game_name_length != 0 && name.len() > cfg.max_game_name_length {
+            self.say(id, "notice.game_name_exceeds_server_limit");
+            return;
+        }
+        if cfg.max_games != 0 && self.games.len() >= cfg.max_games {
+            self.say(id, "notice.server_game_limit_reached");
+            return;
+        }
+        if !self.flood_gate(id, false) {
+            return;
+        }
         if self.users[&id].game_mode.direct().is_some() {
             self.probe_game(id, name, rom);
         } else {
@@ -816,6 +880,13 @@ impl Server {
     fn finish_game(&mut self, id: Id, name: &str, rom: Option<Vec<u8>>) {
         let direct = self.users[&id].game_mode.direct();
         let cfg = self.config.as_ref().unwrap();
+        if cfg.max_games != 0 && self.games.len() >= cfg.max_games {
+            if direct.is_some() {
+                self.view(id, "PX");
+            }
+            self.say(id, "notice.server_game_limit_reached");
+            return;
+        }
         let mut settings = self.users[&id].room_defaults.clone();
         if let Some((udp, _)) = direct {
             settings.max = 2;
@@ -826,6 +897,9 @@ impl Server {
         let Some(n) = allocate(&mut self.next_game, cfg.game_ids, |n| {
             self.games.contains_key(&n)
         }) else {
+            if direct.is_some() {
+                self.view(id, "PX");
+            }
             self.say(id, "notice.game_ids_full");
             return;
         };
@@ -852,12 +926,14 @@ impl Server {
                 per_vblank: false,
                 banned: BTreeSet::new(),
                 seats: vec![id],
+                last_join: None,
             },
         );
         self.frame_rate(n);
         if self.games[&n].settings.save_seat == 0 { self.set_save(n, None); }
         if !self.games[&n].settings.same_delay || self.users[&id].delay_chosen { self.set_delays(n); }
         self.view(id, "J");
+        logging::event(Level::Info, format_args!("peer {id} created room #{n} {name}"));
         self.tell(id, &self.message("reply.created", &[&n, &name]));
     }
     fn frame_rate(&mut self, n: u32) {
@@ -1033,6 +1109,7 @@ impl Server {
                 self.say(i, "notice.back_in_lobby_g_for_games");
             }
         }
+        logging::event(Level::Info, format_args!("peer {id} left room #{n}"));
         if destroy {
             self.rooms.remove(&Place::Game(n));
             self.games.remove(&n);

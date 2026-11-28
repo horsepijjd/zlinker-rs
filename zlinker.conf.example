@@ -8,6 +8,20 @@ ignore_limit=64
 bad_name=retry
 # Copy messages.properties.example to messages.properties to customize replies.
 # messages=messages.properties
+# Copy logging.conf.example to logging.conf for daily and size-based file rotation.
+# logging=logging.conf
+
+# Public lobby flood controls. Zero disables the corresponding additional limit.
+chat_flood_seconds=2
+create_game_flood_seconds=2
+join_flood_limit=4
+join_flood_seconds=10
+max_chat_length=150
+max_game_chat_length=200
+max_user_name_length=0
+max_game_name_length=0
+max_games=0
+
 # Set false to reserve digits-only names. #123 always means user ID 123.
 numeric_nicks=true
 # off, rom_rooms (rooms created by loading a ROM), or all

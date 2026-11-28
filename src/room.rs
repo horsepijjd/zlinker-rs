@@ -685,6 +685,9 @@ impl Room {
         } else if playing && self.player_chat_closed {
             return self.send(id, &self.chat_packet(4, "notice.player_chat_closed", &[]));
         } else {
+            if !command.trim_start().starts_with('/') {
+                crate::logging::chat(format_args!("private chat peer {id}: {line}"));
+            }
             return self.broadcast(Some(id), msg);
         };
         self.broadcast(None, &self.chat_packet(4, reply, &[]))
