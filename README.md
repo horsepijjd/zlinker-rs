@@ -12,6 +12,8 @@ ZBattle II publication uses the `curl` executable. [Directory setup](DIRECTORY.m
 
 See the [Linux and Windows deployment guide](DEPLOYMENT.md) for public and private server startup, firewall ports, and automatic startup.
 
+See [Benchmarks](BENCHMARKS.md) for CPU, RAM, latency, and throughput measurements for the public lobby.
+
 ## Windows console
 
 Build the Windows Forms launcher beside the server binaries from Windows PowerShell.

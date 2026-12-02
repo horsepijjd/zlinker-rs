@@ -135,11 +135,15 @@ def measure_master_http():
     from urllib.request import Request, urlopen
     rounds = 300
     token = os.urandom(32).hex()
+    directory = Path(os.environ.get("ZBATTLE_II_DIR", root.parent / "ZBattle-II")) / "zbattle.py"
+    if not directory.is_file():
+        print("Skipping master-http. Set ZBATTLE_II_DIR to the separate ZBattle II checkout.", flush=True)
+        return
     with tempfile.TemporaryDirectory() as temp:
         registry = Path(temp)/"master.json"
         registry.write_text(json.dumps({"BENCH": {"host": "127.0.0.1", "port": 7845,
                             "token_sha256": hashlib.sha256(token.encode()).hexdigest()}}))
-        server = subprocess.Popen([sys.executable,str(root/"master.py"),str(registry),"--port","0"],
+        server = subprocess.Popen([sys.executable,str(directory.resolve()),str(registry),"--port","0"],
                                   stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         timings, errors = [], []
         def workload():

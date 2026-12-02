@@ -14,3 +14,4 @@ jobs:
       - run: cargo build --release --locked --offline
       - run: python -B test-messages.py
       - run: python -B test-logging.py
+      - run: python -B benchmark_network.py --iterations 5

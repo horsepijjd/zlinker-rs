@@ -1,6 +1,28 @@
 # Public server benchmarks
 
-Run `python zlinker-rs/benchmark.py` from the repository root with Python 3 and Cargo on PATH. The script builds offline in release mode. Each workload runs in a fresh process. Wall time covers the timed loop. CPU seconds include user and kernel time for the whole server or test process. Peak MiB is the operating system's peak resident working set, including the executable, allocator and setup.
+## TCP and UDP lobby benchmark
+
+Run from the checkout with Python 3.7 or newer. Use `python` in Windows PowerShell. Use `--iterations N` to change the number of requests and `--server PATH` to select a different local build.
+
+```sh
+cargo build --release --locked --offline
+python3 -B benchmark_network.py --iterations 1000
+```
+
+The script launches the production lobby on ephemeral TCP and UDP loopback ports. It keeps 32 TCP hosts connected with one room each and then requests the full room-name list over persistent TCP and reliable UDP connections. It sends one request at a time and checks for the last fixture room.
+
+Sample measured on Windows x64, Intel Core i3-1215U, Python 3.10.19, rustc 1.100.0.
+
+| Workload | Requests | Wall s | CPU s | Peak MiB | Req/s | p50 ms | p95 ms | Rx KiB/s | Tx KiB/s |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| native TCP room list | 1000 | 1.706 | 0.234 | 5.92 | 586 | 1.736 | 2.030 | 8.59 | 151.11 |
+| native UDP room list | 1000 | 1.684 | 0.125 | 5.96 | 594 | 1.714 | 2.098 | 11.02 | 155.38 |
+
+**CPU s** sums user and kernel CPU time across server threads during the timed requests. **Peak MiB** is the server's peak resident memory since startup, including the connected hosts. **p50** and **p95** time the full request and response on loopback. **Rx** and **Tx** are measured socket bytes per second from the server's perspective, in KiB, including reliable UDP acknowledgments. Setup and TCP/IP overhead are outside the network counters. The sample measures sequential room queries with this fixture size.
+
+## Protocol and operator benchmarks
+
+Run `python3 -B benchmark.py` from the checkout with Python 3 and Cargo on PATH. The script builds offline in release mode. Each workload runs in a fresh process. Wall time covers the timed loop. CPU seconds include user and kernel time for the whole server or test process. Peak MiB is the operating system's peak resident working set, including the executable, allocator and setup. The optional `master-http` workload uses a sibling `ZBattle-II` checkout or the path set in `ZBATTLE_II_DIR`.
 
 Measured on Windows x64, Intel Core i3-1215U, using rustc 1.100.0.
 
