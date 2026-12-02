@@ -10,6 +10,8 @@ Copy [zlinker.conf.example](zlinker.conf.example) to `zlinker.conf` to configure
 
 ZBattle II publication uses the `curl` executable. [Directory setup](DIRECTORY.md)
 
+See the [Linux and Windows deployment guide](DEPLOYMENT.md) for public and private server startup, firewall ports, and automatic startup.
+
 ## Windows console
 
 Build the Windows Forms launcher beside the server binaries from Windows PowerShell.

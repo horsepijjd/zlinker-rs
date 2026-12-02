@@ -34,4 +34,4 @@ Measured on Windows x64, Intel Core i3-1215U, using rustc 1.100.0.
 - **admin-console** fetches the same 33-user, 32-game roster through the production operator pipe and reads an administrator's `/INFO` reply. CPU and memory cover the Rust server.
 - **master-http** publishes an authenticated heartbeat for 32 games over loopback HTTP, then fetches the waiting-games page and checks for the last game. CPU and memory cover the master process.
 
-The protocol workloads measure server processing and queueing. The socket and operator workloads also measure local I/O. Internet latency, TLS termination, browser rendering and emulator CPU usage fall outside these measurements. The native input and transfer tests are documented in the [client guide](../zsnes-1.38N/README.md).
+The protocol workloads measure server processing and queueing. The socket and operator workloads also measure local I/O. Internet latency, TLS termination, browser rendering and emulator CPU usage fall outside these measurements. For native input and transfer tests, see `zsnes-1.38N/README.md` in the separate ZSNES-N checkout.
