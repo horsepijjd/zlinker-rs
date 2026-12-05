@@ -28,3 +28,5 @@ Copy-Item .\target\release\zlinker-private.exe .
 ## Testing
 
 Run `cargo test --locked`, then `python3 -B test-messages.py` and `python3 -B test-logging.py` after the release build. Use `--server PATH` to test a different binary. Run `python3 -B test-directory.py --directory PATH` with a built ZBattle II executable to verify registry publication. `test-gui.ps1` checks the Windows console.
+
+ZLinker is available under the [GNU General Public License, version 2 or later](LICENSE).
