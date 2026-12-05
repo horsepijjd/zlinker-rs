@@ -1,6 +1,6 @@
 # Deploy ZLinker
 
-Build from this checkout with Rust and Cargo 1.70 or newer and a native linker. The project builds two executables without third-party Cargo dependencies.
+Use the release binaries or build from this checkout with Rust 1.85 or newer and a native C toolchain for the Rustls `ring` provider.
 
 | Executable | Default address | Purpose |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Both bind TCP and UDP on the selected port. Allow both protocols through host an
 Run from the checkout on the target architecture. On Debian or Ubuntu, install `build-essential` for the native linker if needed.
 
 ```sh
-cargo build --release --locked --offline
+cargo build --release --locked
 sudo install -d /opt/zlinker
 sudo install -m 0755 target/release/zlinker-rs target/release/zlinker-private /opt/zlinker/
 sudo install -d /etc/zlinker
@@ -55,7 +55,7 @@ For the private service, use `zlinker-private` in `ExecStart` and omit `--config
 Use the Rust MSVC toolchain and install the Visual Studio C++ build tools. From PowerShell in the checkout, run these commands for an initial installation.
 
 ```powershell
-cargo build --release --locked --offline
+cargo build --release --locked
 $install = 'C:\Servers\ZLinker'
 New-Item -ItemType Directory -Force $install | Out-Null
 Copy-Item .\target\release\zlinker-rs.exe,.\target\release\zlinker-private.exe $install
@@ -69,4 +69,4 @@ For other machines to connect, allow inbound TCP and UDP 7845 in Windows Defende
 
 The startup log shows the bound address and whether the public lobby is enabled. Open **Netplay** in ZSNES-N, enter that machine's reachable address and port, and connect. Test TCP and UDP separately if you plan to offer both.
 
-For automatic publication, install `curl` on the server and make it available on the runtime account's PATH. Set `master_url` to the directory's heartbeat URL and choose `master_name`. Keep the game server's TCP port reachable from the directory so it can verify it. [Directory setup and credentials](DIRECTORY.md)
+For automatic publication, set `master_url` to the directory's HTTPS heartbeat URL and choose `master_name`. Keep the game server's TCP port reachable from the directory so it can verify it. [Directory setup and credentials](DIRECTORY.md)

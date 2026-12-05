@@ -1,5 +1,6 @@
 mod logging;
 mod master;
+mod matterbridge;
 mod messages;
 mod room;
 mod udp;
@@ -206,7 +207,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|cfg| master::Publisher::start(cfg, port));
     let messages = messages_path.as_ref().or_else(|| config.as_ref().and_then(|cfg| cfg.messages.as_ref()));
     let messages = messages.map(|path| messages::Messages::read(path)).transpose()?;
+    let bridge = config.as_ref().map(|cfg| matterbridge::Bridge::start(&cfg.matterbridge))
+        .transpose()?.flatten();
     let mut room = Server::new(legacy_sram, config, acl);
+    room.set_matterbridge(bridge);
     if let Some(messages) = messages {
         room.set_messages(messages);
     }
@@ -383,6 +387,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if last_tick.elapsed() >= Duration::from_millis(100) {
             last_tick = Instant::now();
             room.tick(last_tick);
+            room.poll_matterbridge();
             if let Some(publisher) = &mut directory {
                 publisher.tick(&room, last_tick);
             }

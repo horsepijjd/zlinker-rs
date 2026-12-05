@@ -23,7 +23,8 @@ def main():
     directory = base.parent/"zbattle-ii"
     if not directory.is_dir():
         directory = base.parent/"ZBattle-II"
-    parser.add_argument("--directory",type=Path,default=directory/"zbattle.py")
+    directory_name = "zbattle-ii.exe" if os.name == "nt" else "zbattle-ii"
+    parser.add_argument("--directory", type=Path, default=directory/"target/release"/directory_name)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
@@ -31,7 +32,12 @@ def main():
         registry = work / "directory.json"
         registry.write_text(json.dumps({"Loopback SNES": {"host": "::1", "port": 7845,
                             "token_sha256": hashlib.sha256(token.encode()).hexdigest()}}))
-        master = subprocess.Popen([sys.executable, str(args.directory.resolve()), str(registry), "--port", "0"],
+        config = work / "directory-config.json"
+        config.write_text(json.dumps({"netplay_port": 0}))
+        command = [str(args.directory.resolve())]
+        if args.directory.suffix == ".py":
+            command.insert(0, sys.executable)
+        master = subprocess.Popen([*command, str(registry), "--port", "0", "--config", str(config)],
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         server = None
         try:
@@ -74,8 +80,9 @@ def main():
                 assert b"Loopback SNES" in wait("/servers", b"<td>1/32<td>1")
                 sock.sendall(b"\x02ALICE>/PW LOCKED\0")
                 wait("/games",b"CART &lt;TEST&gt;",False)
-                stats = json.loads(wait("/api/v1/servers", b'"waiting": 0'))[0]
-                assert stats["user_limit"] == 32 and stats["total_games"] == 1
+                with urlopen(url+"/api/v1/servers", timeout=3) as response:
+                    stats = json.load(response)[0]
+                assert stats["waiting"] == 0 and stats["user_limit"] == 32 and stats["total_games"] == 1
             print("Verified authenticated publication, rejected unknown publisher, escaped names, UDP game links and removal of private rooms.")
         finally:
             for process in (server,master):

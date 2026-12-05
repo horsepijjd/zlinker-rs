@@ -45,7 +45,12 @@ fn lobby_reports_role_members_and_readiness_without_command_echo() {
     cmd(&mut s, 1, "/J 0");
     cmd(&mut s, 0, "/PW SECRET");
     cmd(&mut s, 1, "/GAMEINFO");
-    let info = drain(&mut s, 1);
+    let mut info = drain(&mut s, 1);
+    assert!(info.contains("PAGE 1/3: /GAMEINFO 2"));
+    for page in [2, 3] {
+        cmd(&mut s, 1, &format!("/GAMEINFO {page}"));
+        info.push_str(&drain(&mut s, 1));
+    }
     for field in [
         "GAME #0 CARTRIDGE",
         "1.38n",
@@ -127,7 +132,11 @@ fn commands_echo_formatted_actions_once_and_room_details_stay_out_of_chat() {
     assert!(view.contains("D0\0") && view.contains(":CREATOR P1\0"));
     assert!(view.ends_with("PADS 2\x008d\0") && !view.contains('\x02'));
     cmd(&mut s, 1, "/GAMEINFO");
-    let report = drain(&mut s, 1);
+    let mut report = drain(&mut s, 1);
+    for page in [2, 3] {
+        cmd(&mut s, 1, &format!("/GAMEINFO {page}"));
+        report.push_str(&drain(&mut s, 1));
+    }
     for field in [
         "CREATOR P1",
         "VERSION 1.38n",
@@ -232,7 +241,9 @@ fn configured_room_defaults_are_copied_to_each_session_and_new_room() {
     assert!(drain(&mut s, 0).contains("SESSION DEFAULT UPDATED"));
     cmd(&mut s, 0, "/CREATE CHAT ROOM");
     cmd(&mut s, 0, "/GAMEINFO");
-    let report = drain(&mut s, 0);
+    let mut report = drain(&mut s, 0);
+    cmd(&mut s, 0, "/GAMEINFO 2");
+    report.push_str(&drain(&mut s, 0));
     assert!(report.contains("CONNECTION CHAT") && report.contains("STARTMODE ANY"));
     let settings = &s.games[&0].settings;
     assert_eq!((settings.max, settings.password.as_str(), settings.con.as_str()), (4,"SECRET","UDP"));
@@ -279,7 +290,7 @@ fn startmode_host_is_reported_in_help_and_game_info() {
     assert!(drain(&mut s, 0).contains("USE /STARTMODE HOST, ANY OR NONE"));
     cmd(&mut s, 0, "/STARTMODE HOST");
     cmd(&mut s, 0, "/CREATE HOST ROOM");
-    cmd(&mut s, 0, "/GAMEINFO");
+    cmd(&mut s, 0, "/GAMEINFO 1 M");
     assert!(drain(&mut s, 0).contains("STARTMODE HOST"));
 }
 
@@ -406,6 +417,189 @@ fn cmd(s: &mut Server, id: Id, body: &str) {
     msg.extend(format!("P{id}>{body}\0").bytes());
     s.receive(id, &msg).unwrap();
 }
+
+#[test]
+fn gameinfo_fields_window_and_save_zero() {
+    let mut s = setup(2);
+    cmd(&mut s, 0, "/CREATE CARTRIDGE");
+    cmd(&mut s, 0, "/SAVE 0");
+    assert_eq!(s.rooms[&Place::Game(0)].owner, None);
+    drain(&mut s, 0);
+    cmd(&mut s, 0, "/GAMEINFO 1 HPB");
+    assert_eq!(drain(&mut s, 0), "\x02CREATOR P0\0\x02PLAYERS 1/5\0\x02SAVE NONE\0");
+    cmd(&mut s, 0, "/GAMEINFO WINDOW");
+    let view = drain(&mut s, 0);
+    assert!(view.starts_with("8GI\0") && view.ends_with("8GI.\0"));
+    assert!(view.contains("8GI:SAVE NONE\0") && !view.contains('\x02'));
+}
+
+#[test]
+fn stock_game_help_and_lists_emit_at_most_three_rows_per_page() {
+    let mut s = setup(2);
+    add(&mut s, 2, false);
+    cmd(&mut s, 2, "/CREATE PAGING");
+    s.room_mut(2).unwrap().players.get_mut(&2).unwrap().mode = Mode::Playing;
+    drain(&mut s, 2);
+    for command in ["/HELP 2", "/GAMEINFO 3", "/G 1 ZR", "/U 1"] {
+        cmd(&mut s, 2, command);
+        let report = drain(&mut s, 2);
+        let lines: Vec<_> = report.split_terminator('\0').collect();
+        assert!(!lines.is_empty() && lines.len() <= 3, "{command}: {report:?}");
+        assert!(lines.iter().all(|line| line.starts_with('\x04') && line.len() <= 41), "{report:?}");
+    }
+}
+
+#[test]
+fn second_menu_pages_show_additional_games_users_and_help() {
+    let mut s = setup(15);
+    for id in 0..14 {
+        cmd(&mut s, id, &format!("/CREATE ROOM{id}"));
+    }
+    for (command, item) in [("/G 2 ZR", "#13 ROOM13"), ("/U 2", "P14 LOBBY"), ("/HELP 2", "/P /PW /CON /SAVE /STATE")] {
+        cmd(&mut s, 14, command);
+        let report = drain(&mut s, 14);
+        assert!(report.contains("PAGE 2/") && report.contains(item), "{report:?}");
+    }
+}
+
+#[test]
+fn self_verified_names_are_ip_scoped_and_expire_without_a_login() {
+    let mut s = setup(3);
+    let ip = s.users[&1].ip;
+    cmd(&mut s, 1, "/VERIFY");
+    assert!(s.acl.self_verified.is_empty());
+    let cfg = s.config.as_mut().unwrap();
+    cfg.self_verify = true;
+    cfg.self_verify_timeout_seconds = 60;
+    cmd(&mut s, 1, "/VERIFY P2");
+    assert!(s.acl.self_verified.is_empty());
+    cmd(&mut s, 1, "/VERIFY P1");
+    assert_eq!(s.access(1), "VERIFIED");
+    cmd(&mut s, 1, "/NICK OTHER");
+    cmd(&mut s, 1, "/VERIFY");
+    assert_eq!(s.acl.self_verified[&ip].0, "P1");
+    assert_eq!(s.access(1), "NONE");
+    assert!(s.connect(7, "10.9.0.1:2000".parse().unwrap(), false));
+    s.receive(7, b"ID\xde138n\x01F").unwrap();
+    s.receive(7, b"P1\0").unwrap();
+    assert!(s.users[&7].restricted);
+    s.acl.self_verified.get_mut(&ip).unwrap().1 = now().saturating_sub(61);
+    cmd(&mut s, 7, "/NICK P1");
+    assert_eq!(s.name(7), "P1");
+    assert!(!s.acl.self_verified.contains_key(&ip));
+    cmd(&mut s, 7, "/VERIFY");
+    cmd(&mut s, 7, "/UNVERIFY");
+    assert!(s.acl.self_verified.is_empty());
+}
+
+#[test]
+fn matterbridge_fails_closed_and_scopes_chat_by_gateway_and_access() {
+    use crate::matterbridge::{Access, Bridge, Message};
+    use std::sync::mpsc::sync_channel;
+
+    let mut s = setup(4);
+    cmd(&mut s, 0, "/BRIDGE lounge");
+    assert!(drain(&mut s, 0).contains("MATTERBRIDGE IS DISABLED"));
+
+    let (outgoing, posted) = sync_channel(16);
+    let (external, incoming) = sync_channel(16);
+    s.set_matterbridge(Some(Bridge { outgoing, incoming }));
+    let settings = &mut s.config.as_mut().unwrap().matterbridge;
+    settings.gateways = vec!["Lobby".into(), "Room".into()];
+    settings.room_access = Access::Verified;
+
+    cmd(&mut s, 0, "/VERIFY P1");
+    cmd(&mut s, 1, "/BRIDGE Lobby");
+    assert!(drain(&mut s, 1).contains("DO NOT HAVE ACCESS"));
+    cmd(&mut s, 0, "/BRIDGE LOBBY");
+    cmd(&mut s, 3, "regular lobby chat");
+    assert!(posted.try_recv().is_err());
+    cmd(&mut s, 0, "admin lobby chat");
+    let sent = posted.try_recv().unwrap();
+    assert_eq!((sent.gateway.as_str(), sent.username.as_str()), ("Lobby", "P0"));
+
+    cmd(&mut s, 1, "/CREATE PLAY");
+    cmd(&mut s, 2, "/J 0");
+    cmd(&mut s, 2, "/BRIDGE Room");
+    assert!(drain(&mut s, 2).contains("DO NOT HAVE ACCESS"));
+    cmd(&mut s, 1, "/BRIDGE arbitrary-url");
+    assert!(drain(&mut s, 1).contains("UNKNOWN GATEWAY"));
+    cmd(&mut s, 1, "/BRIDGE room");
+    assert!(drain(&mut s, 2).contains("MATTERBRIDGE LINKED TO Room"));
+    cmd(&mut s, 2, "regular room chat");
+    assert!(posted.try_recv().is_err());
+    cmd(&mut s, 1, "verified room chat");
+    assert_eq!(posted.try_recv().unwrap().gateway, "Room");
+
+    for (gateway, text) in [("Lobby", "external lobby"), ("Room", "external room")] {
+        external.send(Message::new(gateway.into(), "REMOTE".into(), text.into())).unwrap();
+    }
+    s.poll_matterbridge();
+    let admin = drain(&mut s, 0);
+    assert!(admin.contains("external lobby") && !admin.contains("external room"));
+    for member in [1, 2] {
+        let chat = drain(&mut s, member);
+        assert!(chat.contains("external room") && !chat.contains("external lobby"));
+    }
+    assert!(!drain(&mut s, 3).contains("external"));
+    assert!(posted.try_recv().is_err());
+
+    cmd(&mut s, 1, "/BRIDGE OFF");
+    cmd(&mut s, 1, "disconnected chat");
+    assert!(posted.try_recv().is_err());
+}
+
+#[test]
+fn matterbridge_all_chat_is_opt_in_and_does_not_grant_bridge_control() {
+    use crate::matterbridge::{Access, Bridge};
+    use std::sync::mpsc::sync_channel;
+
+    let mut s = setup(3);
+    let (outgoing, posted) = sync_channel(8);
+    let (_external, incoming) = sync_channel(8);
+    s.set_matterbridge(Some(Bridge { outgoing, incoming }));
+    let settings = &mut s.config.as_mut().unwrap().matterbridge;
+    settings.gateways = vec!["Arcade".into(), "Coop".into()];
+    settings.room_access = Access::Admin;
+
+    cmd(&mut s, 0, "/BRIDGE Arcade");
+    cmd(&mut s, 0, "/BRIDGE ALL ON");
+    assert!(drain(&mut s, 0).contains("LINK A ROOM"));
+    cmd(&mut s, 2, "ordinary lobby chat");
+    assert!(posted.try_recv().is_err());
+    cmd(&mut s, 0, "/CREATE PLAY");
+    cmd(&mut s, 1, "/J 0");
+    cmd(&mut s, 0, "/BRIDGE Arcade");
+    cmd(&mut s, 1, "/BRIDGE ALL ON");
+    assert!(drain(&mut s, 1).contains("DO NOT HAVE ACCESS"));
+    cmd(&mut s, 1, "still local");
+    assert!(posted.try_recv().is_err());
+
+    cmd(&mut s, 0, "/BRIDGE ALL ON");
+    assert!(drain(&mut s, 1).contains("RELAYS CHAT FROM EVERYONE"));
+    cmd(&mut s, 2, "/J 0");
+    assert!(drain(&mut s, 2).contains("RELAYS CHAT FROM EVERYONE"));
+    cmd(&mut s, 1, "/BRIDGE Coop");
+    assert!(drain(&mut s, 1).contains("DO NOT HAVE ACCESS"));
+    cmd(&mut s, 1, "room chat from a guest");
+    let message = posted.try_recv().unwrap();
+    assert_eq!(message.gateway, "Arcade");
+    assert_eq!(message.username, "P1");
+    assert_eq!(message.text, "room chat from a guest");
+    cmd(&mut s, 2, "/ME waves");
+    assert_eq!(posted.try_recv().unwrap().text, "* waves");
+    cmd(&mut s, 1, "/LMSG to the lobby");
+    assert!(posted.try_recv().is_err());
+
+    cmd(&mut s, 0, "/BRIDGE ALL OFF");
+    cmd(&mut s, 1, "local after disabling");
+    assert!(posted.try_recv().is_err());
+    cmd(&mut s, 0, "/BRIDGE ALL ON");
+    cmd(&mut s, 0, "/BRIDGE Coop");
+    cmd(&mut s, 1, "local after switching");
+    assert!(posted.try_recv().is_err());
+}
+
 fn start(s: &mut Server, ids: &[Id]) {
     for &i in ids {
         s.receive(i, &[30, 230, 2, 3]).unwrap();
@@ -416,6 +610,146 @@ fn start(s: &mut Server, ids: &[Id]) {
     for &i in ids {
         drain(s, i);
     }
+}
+
+#[test]
+fn overflow_spectator_receives_inputs_without_owning_a_controller() {
+    let mut s = setup(4);
+    cmd(&mut s, 0, "/CREATE GAME");
+    cmd(&mut s, 0, "/P 2");
+    cmd(&mut s, 1, "/J 0");
+    cmd(&mut s, 1, "/SPECTATOR ON");
+    assert!(drain(&mut s, 1).contains("CREATOR"));
+    cmd(&mut s, 2, "/J 0");
+    assert!(s.game(2).is_none());
+    cmd(&mut s, 0, "/SPECTATOR ON");
+    cmd(&mut s, 2, "/J 0");
+    assert!(s.games[&0].spectators.contains(&2));
+    assert_eq!(s.games[&0].player_count(), 2);
+    assert!(drain(&mut s, 2).contains("YOU ARE SPECTATING"));
+    s.receive(2, &[5]).unwrap();
+    assert_eq!(s.room(2).unwrap().players[&2].pads, 0);
+    assert!(s.output(2).unwrap().iter().copied().collect::<Vec<_>>().ends_with(&[51, 0, 3]));
+    cmd(&mut s, 0, "/SPECTATOR OFF");
+    cmd(&mut s, 3, "/J 0");
+    assert!(s.game(3).is_none());
+
+    cmd(&mut s, 0, "/STARTMODE ANY");
+    drain(&mut s, 0);
+    s.receive(2, b"\x0achanged.sfc\0").unwrap();
+    s.receive(2, &[40]).unwrap();
+    s.receive(2, &[8]).unwrap();
+    s.receive(2, &[14, 2, 0, 0]).unwrap();
+    s.receive(2, &[1, 0xfe, 0x00]).unwrap();
+    assert!(s.room(0).unwrap().loading.is_none());
+    assert!(s.room(0).unwrap().state_sender.is_none());
+    assert!(!s.room(0).unwrap().locked);
+    assert!(s.output(0).unwrap().is_empty());
+
+    start(&mut s, &[0, 1, 2]);
+    s.receive(0, &[2, 0, 1, 2, 3]).unwrap();
+    s.receive(1, &[2, 0, 4, 5, 6]).unwrap();
+    assert_eq!(s.output(2).unwrap().drain(..).collect::<Vec<_>>(), [2, 0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(s.output(0).unwrap().drain(..).collect::<Vec<_>>(), [2, 0, 4, 5, 6]);
+    s.receive(2, &[0x88, 19]).unwrap();
+    cmd(&mut s, 2, "/CLOSECHAT");
+    assert!(!s.room(0).unwrap().player_chat_closed);
+    assert!(s.room(0).unwrap().load_requester.is_none());
+    s.receive(2, &[254]).unwrap();
+    s.receive(2, &[253]).unwrap();
+    assert!(s.game(2).is_none() && s.playing(0) && s.playing(1));
+}
+
+#[test]
+fn only_creator_reopens_started_room_and_resume_waits_for_full_checkpoint() {
+    let mut s = setup(4);
+    for id in [0, 1, 2] {
+        s.receive(id, &[58, 1, 0, b'O']).unwrap();
+    }
+    s.receive(0, b"\x0async.sfc\0").unwrap();
+    cmd(&mut s, 1, "/J 0");
+    start(&mut s, &[0, 1]);
+    cmd(&mut s, 1, "/OPEN");
+    assert!(drain(&mut s, 1).contains("CREATOR"));
+    for id in [0, 1] {
+        s.receive(id, &[254]).unwrap();
+    }
+    for id in [0, 1] {
+        s.receive(id, &[253]).unwrap();
+    }
+    assert!(s.game_started(0));
+    assert!(!s.has_open_seat(0));
+    cmd(&mut s, 2, "/J 0");
+    assert!(s.game(2).is_none());
+    drain(&mut s, 0);
+    cmd(&mut s, 0, "/OPEN");
+    assert_eq!(s.output(0).unwrap().pop_front(), Some(59));
+
+    let snapshot: Vec<_> = (0..2055).map(|i| i as u8).collect();
+    s.receive(0, &[14, 7, 8, 0]).unwrap();
+    let first = [&[1][..], &snapshot[..2047]].concat();
+    assert_eq!(s.receive(0, &first[..100]), Ok(0));
+    assert_eq!(s.receive(0, &first), Ok(first.len()));
+    assert!(s.game_started(0));
+    let last = [&[1][..], &snapshot[2047..]].concat();
+    s.receive(0, &last).unwrap();
+    assert!(s.has_open_seat(0));
+    cmd(&mut s, 3, "/J 0");
+    assert!(s.game(3).is_none());
+    cmd(&mut s, 2, "/J 0");
+    assert_eq!(s.game(2), Some(0));
+    assert!(s.game_started(0));
+    for id in [0, 1, 2] {
+        s.receive(id, &[11]).unwrap();
+    }
+    for id in [0, 1, 2] {
+        s.receive(id, &[30, 230, 2, 3]).unwrap();
+    }
+    for id in [0, 1, 2] {
+        drain(&mut s, id);
+        s.receive(id, &[229]).unwrap();
+    }
+    let checkpoint = [&[59, 7, 8, 0][..], &first, &last].concat();
+    for id in [0, 1, 2] {
+        assert_eq!(s.output(id).unwrap().drain(..).collect::<Vec<_>>(), checkpoint);
+        assert!(!s.playing(id));
+        s.receive(id, &[60]).unwrap();
+    }
+    assert!([0, 1, 2].into_iter().all(|id| s.playing(id)));
+    assert!(!s.has_open_seat(0));
+
+    cmd(&mut s, 0, "/OPEN");
+    for id in [0, 1, 2] {
+        s.receive(id, &[0, 0]).unwrap();
+    }
+    for id in [0, 1, 2] {
+        s.receive(id, &[254]).unwrap();
+    }
+    for id in [0, 1, 2] {
+        s.receive(id, &[253]).unwrap();
+    }
+    assert_eq!(s.output(0).unwrap().back(), Some(&59));
+}
+
+#[test]
+fn spectator_without_the_rom_does_not_cancel_the_players_load() {
+    let mut s = setup(3);
+    s.receive(0, b"\x0async.sfc\0").unwrap();
+    cmd(&mut s, 0, "/P 2");
+    cmd(&mut s, 1, "/J 0");
+    cmd(&mut s, 0, "/SPECTATOR ON");
+    cmd(&mut s, 2, "/J 0");
+    cmd(&mut s, 0, "/S");
+    s.receive(0, &[11]).unwrap();
+    s.receive(1, &[11]).unwrap();
+    s.receive(2, &[13]).unwrap();
+    assert!(s.game(2).is_none());
+    assert!(s.room(0).unwrap().loading.is_none());
+    assert!(s.room(0).unwrap().locked);
+    assert_eq!(s.output(0).unwrap().back(), Some(&11));
+    assert_eq!(s.output(1).unwrap().back(), Some(&11));
+    start(&mut s, &[0, 1]);
+    assert!(s.playing(0) && s.playing(1));
 }
 #[test]
 fn simultaneous_games_leave_and_continue_solo() {

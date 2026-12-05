@@ -129,6 +129,51 @@ impl Server {
             return Ok(len);
         }
         let game = self.game(id);
+        if let Some(n) = game {
+            let r = self.room(id).unwrap();
+            if r.players[&id].spectator {
+                if mode == Mode::Lobby && (3..=7).contains(&cmd) {
+                    let r = self.room_mut(id).unwrap();
+                    r.configure(id, r.occupied())?;
+                    return Ok(len);
+                }
+                if mode == Mode::Lobby {
+                    match cmd {
+                        10 => {
+                            self.room_mut(id).unwrap().send(id, &[13])?;
+                            self.say(id, "notice.spectator_read_only");
+                            return Ok(len);
+                        }
+                        30 if !r.locked => {
+                            self.room_mut(id).unwrap().send(id, &[230, msg[2] ^ 1, msg[3]])?;
+                            self.users.get_mut(&id).unwrap().declined_start = true;
+                            self.room_mut(id).unwrap().player(id).mode = Mode::Returning;
+                            return Ok(len);
+                        }
+                        229 if r.players[&id].checksum.is_none() => return Ok(len),
+                        234 if !r.locked => return Ok(len),
+                        8 | 15 | 20 | 40 | 41 | 42 | 50 | 233 => {
+                            self.say(id, "notice.spectator_read_only");
+                            return Ok(len);
+                        }
+                        _ => ()
+                    }
+                }
+                if mode == Mode::Playing && cmd != 254 {
+                    return Ok(len);
+                }
+                if mode == Mode::Playing && cmd == 254
+                    && !r.menu_requested && r.players.values().all(|p| p.mode == Mode::Playing)
+                {
+                    self.leave_game(id);
+                    self.room_mut(id).unwrap().dispatch(id, msg)?;
+                    return Ok(len);
+                }
+            }
+            if self.reopen_packet(n, id, mode, msg)? {
+                return Ok(len);
+            }
+        }
         if game.is_none() && mode == Mode::Lobby {
             if cmd == 30
                 && (self.users[&id].room_defaults.start_mode == StartMode::None
@@ -163,12 +208,14 @@ impl Server {
                 let g = &self.games[&n];
                 !valid
                     || g.direct.is_some()
+                    || g.spectators.contains(&id)
+                    || g.reopen.waiting_for_admission()
                     || !g.settings.start_mode.allows(g.creator == id)
                     || g.rom.as_ref().map_or(false, |s| {
                         self.config.as_ref().unwrap().lock_rom && !s.eq_ignore_ascii_case(rom)
                     })
                     || self.config.as_ref().unwrap().ready
-                        && g.seats.iter().any(|i| !self.users[i].ready)
+                        && g.seats.iter().any(|i| !g.spectators.contains(i) && !self.users[i].ready)
             } else {
                 !valid || self.users[&id].game_mode != GameMode::Chat
                     || self.users[&id].room_defaults.start_mode == StartMode::None
@@ -187,6 +234,11 @@ impl Server {
                 }
                 return Ok(len);
             }
+            if let Some(n) = game {
+                if self.games[&n].rom.is_none() {
+                    self.games.get_mut(&n).unwrap().rom = Some(rom.to_vec());
+                }
+            }
         }
         if game.is_some() && mode == Mode::Lobby {
             if cmd == 13 && self.begin_cart(id)? {
@@ -195,12 +247,24 @@ impl Server {
             if (11..=13).contains(&cmd) {
                 self.users.get_mut(&id).unwrap().cart_offset = None;
             }
+            let r = self.room(id).unwrap();
+            if matches!(cmd, 12 | 13) && r.players[&id].spectator
+                && r.loading.as_ref().is_some_and(|load| load.waiting.contains(&id))
+            {
+                self.remove_loading_spectator(game.unwrap(), id)?;
+                self.say(id, "notice.join_cancelled_local_rom_required");
+                return Ok(len);
+            }
         }
         if let Some(n) = game {
             let g = &self.games[&n];
             let creator = g.creator;
-            let allowed = g.settings.states == "ON" || g.settings.states == "OFF" && creator == id;
-            if mode == Mode::Lobby && cmd == 40 && !g.settings.start_mode.allows(creator == id) {
+            let allowed = !g.spectators.contains(&id)
+                && !g.reopen.waiting_for_admission()
+                && (g.settings.states == "ON" || g.settings.states == "OFF" && creator == id);
+            if mode == Mode::Lobby && cmd == 40
+                && (!g.settings.start_mode.allows(creator == id) || g.reopen.waiting_for_admission())
+            {
                 self.say(id, "notice.start_blocked_by_room_startmode");
                 return Ok(len);
             }
@@ -254,7 +318,7 @@ impl Server {
                     return Ok(len);
                 }
             }
-            if mode == Mode::Playing && cmd & 0x88 == 0x88 && !allowed {
+            if mode == Mode::Playing && cmd != 254 && cmd & 0x88 == 0x88 && !allowed {
                 let mut frame = msg.to_vec();
                 frame[0] &= !0x80;
                 self.room_mut(id).unwrap().dispatch(id, &frame)?;
@@ -281,11 +345,11 @@ impl Server {
             }
             if mode == Mode::Lobby
                 && cmd == 30
-                && (g.settings.start_mode == StartMode::None
+                && (g.reopen.waiting_for_admission() || g.settings.start_mode == StartMode::None
                     || !self.room(id).unwrap().locked
                         && (!g.settings.start_mode.allows(g.creator == id)
                             || self.config.as_ref().unwrap().ready
-                                && g.seats.iter().any(|i| !self.users[i].ready)))
+                                && g.seats.iter().any(|i| !g.spectators.contains(i) && !self.users[i].ready)))
             {
                 // The initiator is already waiting for its checksum response.
                 self.room_mut(id)
@@ -299,6 +363,7 @@ impl Server {
         self.room_mut(id).unwrap().dispatch(id, msg)?;
         if mode == Mode::Lobby && cmd == 229 && self.playing(id) {
             if let Some(n) = game {
+                self.games.get_mut(&n).unwrap().started_once = true;
                 logging::event(Level::Info, format_args!("room #{n} started"));
             }
             for i in self.room(id).unwrap().ids() {
@@ -341,13 +406,18 @@ impl Server {
             }
             if let Some(n) = returning_game {
                 self.frame_rate(n);
+                self.capture_open_room(n)?;
             }
         }
         Ok(len)
     }
     pub fn tick(&mut self, t: Instant) {
+        self.tick_reopen(t);
         self.tick_direct(t);
         let Some(cfg) = &self.config else { return };
+        for room in self.rooms.values_mut() {
+            self.closing.append(&mut room.failed_spectators);
+        }
         let (interval, timeout, idle) = (cfg.ping_seconds, cfg.timeout_seconds, cfg.idle_seconds);
         for id in self.users.keys().copied().collect::<Vec<_>>() {
             if self.users[&id].pending_leave {

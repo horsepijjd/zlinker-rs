@@ -102,8 +102,9 @@ def measure_listing_socket(exe, operator=False):
                         if (users, games) != (33, 32):
                             raise RuntimeError("incomplete operator roster")
                     else:
-                        client.sendall(b"\x02OBSERVER>/G R\0")
-                        receive(client, b"GAME31\0")
+                        for page, last in ((1, 9), (2, 20), (3, 31)):
+                            client.sendall(f"\x02OBSERVER>/G {page} R\0".encode("ascii"))
+                            receive(client, f"GAME{last:02d}\0".encode("ascii"))
                 timings.append(time.monotonic() - start)
             except Exception as exc:
                 errors.append(exc)
@@ -129,21 +130,18 @@ def measure_listing_socket(exe, operator=False):
             name, rounds, wall, cpu, peak / 1048576, rounds / wall))
 
 
-def measure_master_http():
+def measure_master_http(directory):
     import hashlib
-    import sys
     from urllib.request import Request, urlopen
     rounds = 300
     token = os.urandom(32).hex()
-    directory = Path(os.environ.get("ZBATTLE_II_DIR", root.parent / "ZBattle-II")) / "zbattle.py"
-    if not directory.is_file():
-        print("Skipping master-http. Set ZBATTLE_II_DIR to the separate ZBattle II checkout.", flush=True)
-        return
     with tempfile.TemporaryDirectory() as temp:
         registry = Path(temp)/"master.json"
         registry.write_text(json.dumps({"BENCH": {"host": "127.0.0.1", "port": 7845,
                             "token_sha256": hashlib.sha256(token.encode()).hexdigest()}}))
-        server = subprocess.Popen([sys.executable,str(directory.resolve()),str(registry),"--port","0"],
+        config = Path(temp)/"directory-config.json"
+        config.write_text('{"netplay_port": 0}')
+        server = subprocess.Popen([str(directory.resolve()),str(registry),"--port","0","--config",str(config)],
                                   stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
         timings, errors = [], []
         def workload():
@@ -187,4 +185,8 @@ if __name__ == "__main__":
                   if m.get("executable"))
     measure_listing_socket(server)
     measure_listing_socket(server, operator=True)
-    measure_master_http()
+    binary = "zbattle-ii.exe" if os.name == "nt" else "zbattle-ii"
+    override = os.environ.get("ZBATTLE_II_SERVER")
+    directory = Path(override) if override else root.parent/"ZBattle-II"/"target/release"/binary
+    if override or directory.is_file():
+        measure_master_http(directory)

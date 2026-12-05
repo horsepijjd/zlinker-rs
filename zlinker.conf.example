@@ -55,9 +55,20 @@ idle_seconds=900
 
 # One exact client IP per admin line. People sharing an IP share its privileges.
 # admin=192.0.2.17
+
+# Optional Matterbridge REST API. Leave address unset to disable the bridge.
+# matterbridge_address=127.0.0.1:4242
+# matterbridge_token=
+# matterbridge_gateways=lobby,arcade
+# Minimum access for linking a room and sending its chat.
+# Values: off, admin (default), mod, verified, all.
+# matterbridge_room_access=admin
+
 mod_ban_seconds=86400
 silence=true
 mod_verify=true
+self_verify=false
+self_verify_timeout_seconds=2592000
 mod_announce=false
 # Relative to this config. Use a separate state file per server process.
 state=zlinker-state.txt
@@ -66,4 +77,6 @@ state=zlinker-state.txt
 master_enabled=true
 master_name=ZSNES server
 # master_url=https://directory.example.org/heartbeat
+# Optional trusted PEM for a private CA or self-signed certificate. Relative to this config.
+# master_ca_file=directory-ca.pem
 # A prearranged master_token is only needed for a registry-assigned DNS name.

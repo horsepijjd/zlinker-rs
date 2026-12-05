@@ -56,6 +56,12 @@ impl Server {
         }
         self.set_delays(n);
         self.tell(id, &self.message("reply.joined", &[&n]));
+        if self.games[&n].spectators.contains(&id) {
+            self.say(id, "notice.joined_as_spectator");
+        }
+        if self.games[&n].reopen.open() {
+            self.resume_open_room(n);
+        }
     }
     pub(super) fn cart_allowed(&self, n: u32) -> bool {
         let policy = &self.config.as_ref().unwrap().rom_policy;
@@ -97,6 +103,12 @@ impl Server {
         Ok(true)
     }
     pub(super) fn cart_packet(&mut self, id: Id, data: &[u8]) -> Result<()> {
+        if data == b"O" {
+            if &self.users[&id].version[..4] == b"138n" {
+                self.users.get_mut(&id).unwrap().reopen_capable = true;
+            }
+            return Ok(());
+        }
         if data == b"Y" {
             self.users.get_mut(&id).unwrap().has_played = true;
             return Ok(());

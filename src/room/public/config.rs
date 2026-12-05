@@ -116,7 +116,7 @@ impl RoomSettings {
             "/ROM" => self.force_rom = on.ok_or("USE /ROM ON OR OFF")?,
             "/SAMEDELAY" => self.same_delay = on.ok_or(invalid)?,
             "/SAVE" => self.save_seat = if upper == "NONE" { 0 } else {
-                arg.parse().ok().filter(|v| (1..=5).contains(v)).ok_or("USE /SAVE SEAT (1-5) OR NONE")?
+                arg.parse().ok().filter(|v| *v <= 5).ok_or("USE /SAVE SEAT (1-5) OR NONE")?
             },
             "/STARTMODE" => self.start_mode = match upper.as_str() {
                 "HOST" | "ME" => StartMode::Host,
@@ -131,6 +131,7 @@ impl RoomSettings {
 }
 
 pub struct Config {
+    pub matterbridge: crate::matterbridge::Settings,
     pub messages: Option<PathBuf>,
     pub logging: Option<PathBuf>,
     pub chat_flood_seconds: u64,
@@ -151,7 +152,8 @@ pub struct Config {
     pub master_name: String,
     pub master_enabled: bool,
     pub rom_policy: String,
-    pub master_url: Option<String>,
+    pub master_url: Option<crate::master::Endpoint>,
+    pub master_ca_file: Option<PathBuf>,
     pub master_token: Option<String>,
     pub bad_name: String,
     pub motd: String,
@@ -164,6 +166,8 @@ pub struct Config {
     pub no_states: bool,
     pub silence: bool,
     pub mod_verify: bool,
+    pub self_verify: bool,
+    pub self_verify_timeout_seconds: u64,
     pub mod_announce: bool,
     pub mod_ban_seconds: u64,
     pub ping_seconds: u64,
@@ -175,6 +179,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            matterbridge: Default::default(),
             messages: None,
             logging: None,
             chat_flood_seconds: 0,
@@ -196,6 +201,7 @@ impl Default for Config {
             master_enabled: true,
             rom_policy: "off".into(),
             master_url: None,
+            master_ca_file: None,
             master_token: None,
             bad_name: "retry".into(),
             motd: String::new(),
@@ -208,6 +214,8 @@ impl Default for Config {
             no_states: false,
             silence: true,
             mod_verify: true,
+            self_verify: false,
+            self_verify_timeout_seconds: 30 * 86400,
             mod_announce: false,
             mod_ban_seconds: 86400,
             ping_seconds: 15,
@@ -236,6 +244,30 @@ impl Config {
             match k.trim() {
                 "messages" if !v.is_empty() => c.messages = Some(path.with_file_name(v)),
                 "logging" => c.logging = (!v.is_empty()).then(|| path.with_file_name(v)),
+                "matterbridge_address" => {
+                    let endpoint: std::net::SocketAddr = v.parse()?;
+                    if endpoint.port() == 0 || endpoint.ip().is_unspecified() {
+                        return Err("matterbridge_address must specify an IP and port".into());
+                    }
+                    c.matterbridge.endpoint = Some(endpoint);
+                }
+                "matterbridge_token" if v.bytes().all(|b| b.is_ascii_graphic()) => {
+                    c.matterbridge.token = v.into();
+                }
+                "matterbridge_gateways" => {
+                    c.matterbridge.gateways = v.split(',').map(str::trim).map(str::to_owned).collect();
+                    if !c.matterbridge.gateways.iter().all(|s| crate::matterbridge::valid_gateway(s)) {
+                        return Err("invalid matterbridge_gateways".into());
+                    }
+                    let names: BTreeSet<_> = c.matterbridge.gateways.iter().map(|s| s.to_ascii_lowercase()).collect();
+                    if names.len() != c.matterbridge.gateways.len() {
+                        return Err("duplicate matterbridge gateway".into());
+                    }
+                }
+                "matterbridge_room_access" => {
+                    c.matterbridge.room_access = crate::matterbridge::Access::parse(v)
+                        .ok_or("matterbridge_room_access must be off, admin, mod, verified or all")?;
+                }
                 "chat_flood_seconds" => c.chat_flood_seconds = v.parse()?,
                 "create_game_flood_seconds" => c.create_game_flood_seconds = v.parse()?,
                 "join_flood_limit" => c.join_flood_limit = v.parse()?,
@@ -266,16 +298,13 @@ impl Config {
                 "default_same_delay" => c.room_defaults.set("/SAMEDELAY", v)?,
                 "default_save" => c.room_defaults.set("/SAVE", v)?,
                 "default_startmode" => c.room_defaults.set("/STARTMODE", v)?,
-                "master_url"
-                    if v.starts_with("https://")
-                        || v.starts_with("http://127.0.0.1:")
-                            && v[17..]
-                                .split('/')
-                                .next()
-                                .map_or(false, |port| port.parse::<u16>().is_ok()) =>
-                {
-                    c.master_url = Some(v.into())
+                "master_url" => {
+                    c.master_url = Some(crate::master::Endpoint::parse(v)?);
                 }
+                "master_ca_file" => {
+                    c.master_ca_file = (!v.is_empty()).then(|| path.with_file_name(v));
+                }
+                "master_curl" => {} // Compatibility with configs from the curl publisher.
                 "master_token"
                     if (32..=128).contains(&v.len())
                         && v.bytes()
@@ -310,6 +339,8 @@ impl Config {
                 "no_states" => c.no_states = v.parse()?,
                 "silence" => c.silence = v.parse()?,
                 "mod_verify" => c.mod_verify = v.parse()?,
+                "self_verify" => c.self_verify = v.parse()?,
+                "self_verify_timeout_seconds" => c.self_verify_timeout_seconds = v.parse()?,
                 "mod_announce" => c.mod_announce = v.parse()?,
                 "mod_ban_seconds" => c.mod_ban_seconds = v.parse()?,
                 "ping_seconds" => c.ping_seconds = v.parse()?,
@@ -327,6 +358,14 @@ impl Config {
         }
         if c.master_token.is_some() && c.master_url.is_none() {
             return Err("configure both master_url and master_token".into());
+        }
+        if c.master_ca_file.is_some()
+            && !c.master_url.as_ref().is_some_and(|url| url.https)
+        {
+            return Err("master_ca_file requires an HTTPS master_url".into());
+        }
+        if c.matterbridge.endpoint.is_some() && c.matterbridge.gateways.is_empty() {
+            return Err("configure matterbridge_gateways with matterbridge_address".into());
         }
         if !c.mode_allowed(c.default_mode) {
             if configured_mode { return Err("default_mode is disabled".into()); }
@@ -363,6 +402,7 @@ pub fn now() -> u64 {
 pub struct Acl {
     pub mods: BTreeSet<IpAddr>,
     pub verified: BTreeMap<String, BTreeSet<IpAddr>>,
+    pub self_verified: BTreeMap<IpAddr, (String, u64)>,
     pub bans: BTreeMap<IpAddr, Restriction>,
     pub mutes: BTreeMap<IpAddr, Restriction>,
 }
@@ -385,6 +425,10 @@ impl Acl {
                         .entry(name.to_string())
                         .or_default()
                         .insert(ip.parse().map_err(|_| bad())?);
+                }
+                ["self_verify", name, ip, seen] if super::valid_name(name) => {
+                    a.self_verified.insert(ip.parse().map_err(|_| bad())?,
+                        (name.to_string(), seen.parse().map_err(|_| bad())?));
                 }
                 [kind, ip, name, by, until] if *kind == "ban" || *kind == "mute" => {
                     let map = if *kind == "ban" {
@@ -420,6 +464,9 @@ impl Acl {
             for ip in ips {
                 writeln!(f, "verify {n} {ip}")?
             }
+        }
+        for (ip, (name, seen)) in &self.self_verified {
+            writeln!(f, "self_verify {name} {ip} {seen}")?;
         }
         for (k, m) in [("ban", &self.bans), ("mute", &self.mutes)] {
             for (ip, r) in m {

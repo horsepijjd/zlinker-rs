@@ -7,7 +7,9 @@ mod cartridge;
 mod commands;
 pub mod config;
 mod direct;
+mod bridge;
 mod protocol;
+mod reopen;
 #[cfg(test)]
 mod tests;
 use config::{now, Acl, Config, GameMode, Restriction, RoomSettings, StartMode};
@@ -40,6 +42,7 @@ struct User {
     restricted: bool,
     delay_chosen: bool,
     frame60: bool,
+    reopen_capable: bool,
     declined_start: bool,
     pending_leave: bool,
     has_played: bool,
@@ -52,12 +55,18 @@ struct User {
     last_create: Option<(Instant, bool)>,
 }
 struct Game {
+    bridge_gateway: Option<String>,
+    bridge_all_chat: bool,
     creator: Id,
     name: String,
     rom: Option<Vec<u8>>,
     settings: RoomSettings,
     direct: Option<(bool, u16)>,
     direct_handoff: bool,
+    started_once: bool,
+    reopen: reopen::Reopen,
+    spectators_allowed: bool,
+    spectators: BTreeSet<Id>,
     chat: bool,
     per_vblank: bool,
     banned: BTreeSet<IpAddr>,
@@ -73,6 +82,8 @@ pub struct Server {
     operator_room_only: bool,
     private: Room,
     config: Option<Config>,
+    matterbridge: Option<crate::matterbridge::Bridge>,
+    lobby_gateway: Option<String>,
     acl: Acl,
     users: BTreeMap<Id, User>,
     addresses: BTreeMap<Id, (SocketAddr, bool)>,
@@ -137,6 +148,8 @@ impl Server {
             operator_room_only: false,
             private: Room::new(size, Messages::default()),
             config,
+            matterbridge: None,
+            lobby_gateway: None,
             acl,
             users: BTreeMap::new(),
             addresses: BTreeMap::new(),
@@ -178,11 +191,7 @@ impl Server {
                 .count()
         );
         for (n, g) in &self.games {
-            let room = &self.rooms[&Place::Game(*n)];
-            if self.has_open_seat(*n)
-                && g.settings.password.is_empty()
-                && (room.occupied() | room.disabled_pads) != 31
-            {
+            if self.has_open_seat(*n) && g.settings.password.is_empty() {
                 let version = String::from_utf8_lossy(&self.users[&g.creator].version[..4]);
                 report.push_str(&format!(
                     "{}\t{}\t{}\t{}\t{}\t{}",
@@ -329,6 +338,7 @@ impl Server {
                 restricted: false,
                 delay_chosen: cfg.default_delay.is_some(),
                 frame60: enhanced && data[8] == b'F',
+                reopen_capable: false,
                 declined_start: false,
                 pending_leave: false,
                 has_played: false,
@@ -371,9 +381,25 @@ impl Server {
             .and_then(|u| u.name.as_deref())
             .unwrap_or("UNKNOWN")
     }
+    fn self_reservation_active(&self, ip: IpAddr, name: &str, seen: u64) -> bool {
+        let timeout = self.config.as_ref().unwrap().self_verify_timeout_seconds;
+        timeout == 0 || now().saturating_sub(seen) < timeout || self.users.values().any(|user| {
+            user.ip == ip && user.name.as_deref() == Some(name)
+        })
+    }
+
+    fn update_acl(&mut self, acl: Acl) -> bool {
+        if self.config.as_ref().unwrap().state.as_ref().is_some_and(|path| acl.save(path).is_err()) {
+            return false;
+        }
+        self.acl = acl;
+        true
+    }
+
     fn identify(&mut self, id: Id, name: &str) -> bool {
         let n = name.to_ascii_uppercase();
-        let admin_blank = n.is_empty() && self.role(self.users[&id].ip) == 2;
+        let ip = self.users[&id].ip;
+        let admin_blank = n.is_empty() && self.role(ip) == 2;
         let cfg = self.config.as_ref().unwrap();
         let too_long = cfg.max_user_name_length != 0 && n.len() > cfg.max_user_name_length;
         let invalid = !admin_blank
@@ -389,7 +415,9 @@ impl Server {
                 .acl
                 .verified
                 .get(&n)
-                .map_or(false, |ips| !ips.contains(&self.users[&id].ip))
+                .map_or_else(|| self.acl.self_verified.iter().any(|(&owner, (name, seen))| {
+                    ip != owner && *name == n && self.self_reservation_active(owner, name, *seen)
+                }), |ips| !ips.contains(&ip))
         {
             let policy = &self.config.as_ref().unwrap().bad_name;
             if self.users[&id].name.is_some() || invalid && policy != "retry" {
@@ -436,6 +464,21 @@ impl Server {
         }
         let prior = self.users[&id].name.clone();
         let first = prior.is_none();
+        let expired: Vec<_> = self.acl.self_verified.iter().filter_map(|(&ip, (name, seen))| {
+            (*name == n && !self.self_reservation_active(ip, name, *seen)).then_some(ip)
+        }).collect();
+        for ip in expired {
+            self.acl.self_verified.remove(&ip);
+        }
+        if prior.as_deref() != Some(&n) {
+            if let Some((name, seen)) = self.acl.self_verified.get(&ip) {
+                if *name == n && self.self_reservation_active(ip, name, *seen) {
+                    let mut acl = self.acl.clone();
+                    acl.self_verified.insert(ip, (n.clone(), now()));
+                    self.update_acl(acl);
+                }
+            }
+        }
         let u = self.users.get_mut(&id).unwrap();
         u.name = Some(n);
         u.restricted = false;
@@ -459,9 +502,13 @@ impl Server {
                     "CAPS JOINROM=0"
                 },
             );
+            self.view(id, "GICAP");
             self.view(id, "L");
             self.announce_mode(id);
             self.view_rooms(id);
+        }
+        if first {
+            self.announce_bridge(id);
         }
         true
     }
@@ -573,6 +620,49 @@ impl Server {
             }
         }
     }
+    fn report_page(&mut self, id: Id, command: &str, args: &str, page: usize, lines: Vec<String>) {
+        let playing = id != OPERATOR && self.playing(id);
+        // Leave one line for navigation in both chat displays.
+        let rows = if playing { 2 } else if command == "/GAMEINFO" { 8 } else { 11 };
+        let width = if playing { 40 } else { 28 };
+        let lines: Vec<String> = lines.iter().flat_map(|line| {
+            let mut rest = line.as_str();
+            let mut wrapped = Vec::new();
+            while !rest.is_empty() {
+                let end = rest.char_indices().nth(width).map_or(rest.len(), |(i, _)| i);
+                let split = if end < rest.len() { rest[..end].rfind(' ').filter(|i| *i > 0).unwrap_or(end) } else { end };
+                wrapped.push(rest[..split].to_owned());
+                rest = rest[split..].trim_start();
+            }
+            wrapped
+        }).collect();
+        let pages = lines.len().div_ceil(rows).max(1);
+        if page == 0 || page > pages {
+            let message = self.message("notice.page_out_of_range", &[&pages]);
+            self.tell(id, &message);
+            return;
+        }
+        let target = if page < pages { page + 1 } else { 1 };
+        let mut navigation = if pages == 1 {
+            String::new()
+        } else if playing {
+            format!("{command} {target}{args} ({page}/{pages})")
+        } else {
+            format!("PAGE {page}/{pages}: {command} {target}{args}")
+        };
+        if navigation.len() > width {
+            navigation = format!("PAGE {page}/{pages}  NEXT {target}");
+        }
+        if !playing && !navigation.is_empty() {
+            self.tell(id, &navigation);
+        }
+        for line in lines.iter().skip((page - 1) * rows).take(rows) {
+            self.tell(id, line);
+        }
+        if playing && !navigation.is_empty() {
+            self.tell(id, &navigation);
+        }
+    }
     fn role(&self, ip: IpAddr) -> u8 {
         if self.config.as_ref().unwrap().admins.contains(&ip) {
             2
@@ -595,6 +685,9 @@ impl Server {
             {
                 "VERIFIED"
             }
+            _ if self.acl.self_verified.get(&u.ip).is_some_and(|(name, seen)| {
+                u.name.as_deref() == Some(name) && self.self_reservation_active(u.ip, name, *seen)
+            }) => "VERIFIED",
             _ => "NONE",
         }
     }
@@ -647,7 +740,7 @@ impl Server {
                     self.users[&i].personal_delay
                 }) * if g.per_vblank { 1 } else { 2 }),
                 &ready,
-                &if pads.is_empty() { "NONE" } else { &pads },
+                &if g.spectators.contains(&i) { "SPECTATOR" } else if pads.is_empty() { "NONE" } else { &pads },
             ]));
         }
         lines
@@ -662,19 +755,29 @@ impl Server {
         }
     }
     fn game_started(&self, n: u32) -> bool {
-        self.rooms[&Place::Game(n)].locked || self.games[&n].direct_handoff
+        let game = &self.games[&n];
+        self.rooms[&Place::Game(n)].locked || game.direct_handoff
+            || game.started_once && !game.reopen.open()
     }
     fn has_open_seat(&self, n: u32) -> bool {
         let game = &self.games[&n];
         !self.game_started(n)
             && !self.broker.pairs.contains_key(&n)
-            && game.player_count() < game.settings.max
+            && (!self.needs_spectator(n) || game.spectators_allowed && game.spectators.len() < 8)
+    }
+    fn needs_spectator(&self, n: u32) -> bool {
+        let game = &self.games[&n];
+        let room = &self.rooms[&Place::Game(n)];
+        game.player_count() >= game.settings.max || room.occupied() | room.disabled_pads == 31
     }
     fn allows(&self, id: Id, g: u32) -> bool {
         let u = &self.users[&id];
         let game = &self.games[&g];
         let r = &self.rooms[&Place::Game(g)];
+        let spectator = self.needs_spectator(g);
         (game.settings.same_delay || u.enhanced)
+            && (!spectator || u.enhanced)
+            && (!game.reopen.open() || u.reopen_capable)
             && (self.room(id).unwrap().players[&id].extended
                 || (self.room(id).unwrap().players[&id].pads & (r.occupied() | r.disabled_pads))
                     == 0)
@@ -682,10 +785,12 @@ impl Server {
             && self.has_open_seat(g)
             && !game.banned.contains(&u.ip)
             && r.version == Some(u.version)
-            && r.occupied() | r.disabled_pads != 31
             && (game.direct.is_some() || game.settings.con == "ANY" || (game.settings.con == "UDP") == u.udp)
     }
     fn list(&mut self, id: Id, open: bool, fields: &str) {
+        let (first, rest) = word(fields);
+        let (page, fields) = first.parse::<usize>().map_or((1, fields), |n| (n, rest));
+        let filter = if fields.is_empty() { String::new() } else { format!(" {fields}") };
         let fields = if fields.is_empty() {
             "ZRUVPSTQWY".into()
         } else {
@@ -727,13 +832,14 @@ impl Server {
                 lines.push(cols.join(" "))
             }
         }
-        self.say(id, if lines.is_empty() {
-                "notice.no_matching_games"
-            } else {
-                "notice.games"
-            });
-        for s in lines {
-            self.tell(id, &self.message("report.line", &[&s]));
+        if lines.is_empty() {
+            self.say(id, "notice.no_matching_games");
+        } else {
+            let mut lines: Vec<_> = lines.iter().map(|s| self.message("report.line", &[s])).collect();
+            if id == OPERATOR || !self.playing(id) {
+                lines.insert(0, self.message("notice.games", &[]));
+            }
+            self.report_page(id, if open { "/O" } else { "/G" }, &filter, page, lines);
         }
     }
     fn flood_gate(&mut self, id: Id, chat: bool) -> bool {
@@ -785,6 +891,7 @@ impl Server {
         );
         logging::chat(format_args!("{} chat {msg}", if lobby { "lobby" } else { "room" }));
         self.chat_notice(id, lobby, &msg, echo);
+        self.publish_bridge_chat(id, lobby, text, action);
     }
     fn operator_chat(msg: &str) {
         let text = msg.replace(char::is_control, " ");
@@ -916,12 +1023,18 @@ impl Server {
         self.games.insert(
             n,
             Game {
+                bridge_gateway: None,
+                bridge_all_chat: false,
                 creator: id,
                 name: name.into(),
                 rom,
                 settings,
                 direct,
                 direct_handoff: false,
+                started_once: false,
+                reopen: Default::default(),
+                spectators_allowed: false,
+                spectators: BTreeSet::new(),
                 chat: self.users[&id].game_mode == GameMode::Chat,
                 per_vblank: false,
                 banned: BTreeSet::new(),
@@ -962,6 +1075,7 @@ impl Server {
         }
     }
     fn move_lobby(&mut self, id: Id, to: Place) {
+        let spectator = matches!(to, Place::Game(n) if self.needs_spectator(n));
         let from = self.users[&id].place;
         let mut src = self.rooms.remove(&from).unwrap();
         let old = src.occupied();
@@ -973,12 +1087,14 @@ impl Server {
             src.owner = src.players.keys().next().copied()
         }
         if let Place::Game(n) = from {
-            self.games.get_mut(&n).unwrap().seats.retain(|i| *i != id)
+            let game = self.games.get_mut(&n).unwrap();
+            game.seats.retain(|i| *i != id);
+            game.spectators.remove(&id);
         }
         let ids = src.ids();
         for other in ids {
             let remote = old & !src.players[&other].pads;
-            if src.playing(other) {
+            if src.playing(other) && p.pads != 0 {
                 src.player(other).frozen_remote.get_or_insert(remote);
                 src.player(other).release_remote = true;
             } else if !src.locked {
@@ -1016,12 +1132,15 @@ impl Server {
             p.frozen_remote = Some(old_remote);
             p.release_remote = true;
             r.locked = true;
+        } else if spectator {
+            p.pads = 0;
         } else if p.extended && matches!(to, Place::Game(_)) {
             p.pads = 1
                 << (0..5)
                     .find(|&n| (used | r.disabled_pads) & (1 << n) == 0)
                     .unwrap_or(0);
         }
+        p.spectator = spectator;
         if used == 0 && r.players.is_empty() {
             r.owner = Some(id)
         }
@@ -1035,7 +1154,11 @@ impl Server {
             u.personal_delay = r.latency.unwrap_or(3);
         }
         if let Place::Game(n) = to {
-            self.games.get_mut(&n).unwrap().seats.push(id);
+            let game = self.games.get_mut(&n).unwrap();
+            game.seats.push(id);
+            if spectator {
+                game.spectators.insert(id);
+            }
         }
         if !r.playing(id) {
             for i in r.ids() {
@@ -1087,6 +1210,7 @@ impl Server {
                 "L"
             },
         );
+        self.announce_bridge(id);
     }
     fn leave_game(&mut self, id: Id) {
         let Some(n) = self.game(id) else { return };
@@ -1099,6 +1223,12 @@ impl Server {
         let g = &self.games[&n];
         let movers = if destroy { g.seats.clone() } else { vec![id] };
         let r = &self.rooms[&Place::Game(n)];
+        if r.players[&id].spectator && r.loading.is_some() {
+            if self.remove_loading_spectator(n, id).is_err() {
+                self.closing.insert(id);
+            }
+            return;
+        }
         if r.locked && !r.players.values().all(|p| p.mode == Mode::Playing) {
             self.users.get_mut(&id).unwrap().pending_leave = true;
             return;
@@ -1117,6 +1247,13 @@ impl Server {
                 self.operator_game = None;
             }
         }
+    }
+
+    fn remove_loading_spectator(&mut self, n: u32, id: Id) -> Result<()> {
+        let room = self.rooms.get_mut(&Place::Game(n)).unwrap();
+        room.loading.as_mut().unwrap().waiting.retain(|&i| i != id);
+        self.move_lobby(id, Place::Solo(id));
+        self.rooms.get_mut(&Place::Game(n)).unwrap().finish_rom_load()
     }
     pub fn disconnect(&mut self, id: Id) {
         self.broker.creating.remove(&id);
@@ -1156,7 +1293,7 @@ impl Server {
 
 impl Game {
     fn player_count(&self) -> usize {
-        self.seats.len() + usize::from(self.direct_handoff)
+        self.seats.len() - self.spectators.len() + usize::from(self.direct_handoff)
     }
 
     fn connection(&self) -> String {

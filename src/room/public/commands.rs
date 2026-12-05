@@ -77,7 +77,7 @@ impl Server {
                     self.say(OPERATOR, "notice.use_create_lobby_user_room_name");
                 }
             }
-            "/HELP" | "/G" | "/GAMES" | "/O" | "/OPENGAMES" | "/GAMEINFO" | "/INFO" | "/MSG" | "/LMSG" | "/LME" | "/ME"
+            "/HELP" | "/G" | "/GAMES" | "/O" | "/OPENGAMES" | "/USERS" | "/U" | "/GAMEINFO" | "/INFO" | "/MSG" | "/LMSG" | "/LME" | "/ME" | "/BRIDGE"
             | "/SAVE" | "/STATE" | "/PW" | "/CON" | "/SAMEDELAY" | "/STARTMODE" | "/ROM" | "/KICK" | "/ROOMBAN" | "/P"
             | "/S" | "/DELAY" | "/IGNORE" | "/LOBBY" | "/STOPGAME" | "/ANNOUNCE"
             | "/ANNOUNCEGAME" | "/ANNOUNCEALL" | "/RESETIDS" | "/BAN" | "/SBAN" | "/SILENCE"
@@ -162,7 +162,31 @@ impl Server {
         } else {
             self.role(self.users[&id].ip)
         };
+        if game.is_some_and(|n| self.games[&n].spectators.contains(&id))
+            && matches!(c.as_str(), "/CLOSECHAT" | "/OPENCHAT" | "/STOPGAME" | "/R")
+        {
+            self.say(id, "notice.spectator_read_only");
+            return;
+        }
         match c.as_str() {
+            "/OPEN" => self.open_started_room(id),
+            "/SPECTATOR" => {
+                let Some(n) = game.filter(|n| self.games[n].creator == id) else {
+                    self.say(id, "notice.room_creator_only");
+                    return;
+                };
+                if self.games[&n].direct.is_some() {
+                    self.say(id, "notice.spectator_server_room");
+                    return;
+                }
+                let Some(allow) = enabled(arg) else {
+                    self.say(id, "notice.spectator_syntax");
+                    return;
+                };
+                self.games.get_mut(&n).unwrap().spectators_allowed = allow;
+                self.say(id, if allow { "notice.spectator_on" } else { "notice.spectator_off" });
+            }
+            "/BRIDGE" => self.bridge_command(id, arg),
             "/OPENCHAT" | "/CLOSECHAT" if self.playing(id) => {
                 let closed = c == "/CLOSECHAT";
                 let room = self.room_mut(id).unwrap();
@@ -176,15 +200,45 @@ impl Server {
                 }
             }
             "/GAMEINFO" => {
-                let n = if arg.is_empty() {
-                    game
-                } else {
-                    arg.trim_start_matches('#').parse().ok()
-                };
-                if let Some(n) = n.filter(|n| self.games.contains_key(n)) {
-                    for line in self.game_info(n) {
-                        self.tell(id, &line);
+                if arg.eq_ignore_ascii_case("WINDOW") && id != OPERATOR && self.users[&id].enhanced {
+                    if let Some(n) = game.filter(|_| !self.playing(id) && self.text_safe(id)) {
+                        self.view(id, "GI");
+                        for line in self.game_info(n) {
+                            self.view(id, &format!("GI:{line}"));
+                        }
+                        self.view(id, "GI.");
                     }
+                    return;
+                }
+                let (page, options) = first.parse::<usize>().ok().filter(|_| game.is_some() || rest.starts_with('#'))
+                    .map_or((1, arg), |page| (page, rest));
+                let (selector, options_rest) = word(options);
+                let explicit_room = selector.starts_with('#') || game.is_none() && selector.parse::<u32>().is_ok();
+                let n = if explicit_room { selector.trim_start_matches('#').parse().ok() } else { game };
+                let fields = if explicit_room { options_rest } else { options };
+                if let Some(n) = n.filter(|n| self.games.contains_key(n)) {
+                    let lines = self.game_info(n);
+                    if explicit_room && game.is_none() && selector == first && !selector.starts_with('#') && fields.is_empty() {
+                        // Keep the long-form report for existing lobby clients querying a room ID.
+                        for line in lines { self.tell(id, &line); }
+                        return;
+                    }
+                    let codes = "NHVCSPRQTAMBDKE";
+                    let fields = fields.to_ascii_uppercase();
+                    if fields.len() > 16 || !fields.chars().all(|ch| codes.contains(ch) || ch == 'U') {
+                        self.say(id, "notice.gameinfo_fields");
+                        return;
+                    }
+                    let report = if fields.is_empty() { lines } else {
+                        fields.chars().flat_map(|ch| {
+                            let i = codes.find(ch).unwrap_or(codes.len());
+                            let count = if ch == 'U' { lines.len() - i } else { 1 };
+                            lines[i..i+count].iter().cloned()
+                        }).collect()
+                    };
+                    let target = if explicit_room { format!(" #{n}") } else { String::new() };
+                    let filter = if fields.is_empty() { String::new() } else { format!(" {fields}") };
+                    self.report_page(id, "/GAMEINFO", &(target + &filter), page, report);
                 } else if arg.is_empty() && id != OPERATOR && self.users[&id].game_mode == GameMode::Chat {
                     self.say(id, "notice.connection_chat");
                 } else {
@@ -226,27 +280,41 @@ impl Server {
                 }
             }
             "/HELP" => {
-                if arg.is_empty() {
-                    for i in 1..=7 {
-                        self.say(id, &format!("help.overview.{i}"));
-                    }
+                let (page, topic) = first.parse::<usize>().map_or((1, arg), |page| (page, rest));
+                if topic.is_empty() {
+                    let lines = (1..=16).map(|i| self.message(&format!("help.overview.{i}"), &[])).collect();
+                    self.report_page(id, "/HELP", "", page, lines);
                 } else {
-                    let name = arg.trim_start_matches('/').to_ascii_lowercase();
+                    let name = topic.trim_start_matches('/').to_ascii_lowercase();
                     let topic = match name.as_str() {
                         "games" => "g",
                         "opengames" => "o",
                         "id" => "nick",
+                        "u" => "users",
                         other => other,
                     };
                     let key = format!("help.{topic}");
                     if let Some(line) = self.private.messages.get(&key).map(str::to_owned) {
-                        self.tell(id, &line);
+                        if (id == OPERATOR || !self.playing(id)) && page == 1 {
+                            self.tell(id, &line);
+                        } else {
+                            self.report_page(id, "/HELP", &format!(" {}", topic.to_ascii_uppercase()), page, vec![line]);
+                        }
                     } else {
                         self.say(id, "help.unknown");
                     }
                 }
             }
             "/G" | "/GAMES" | "/O" | "/OPENGAMES" => self.list(id, matches!(c.as_str(), "/O" | "/OPENGAMES"), arg),
+            "/U" | "/USERS" => {
+                let page = if arg.is_empty() { 1 } else { arg.parse().unwrap_or(0) };
+                let lines = self.users.iter().filter_map(|(&user, record)| {
+                    let name = record.name.as_deref()?;
+                    let location = self.game(user).map_or_else(|| "LOBBY".into(), |n| format!("GAME #{n}"));
+                    Some(self.message("report.user_list", &[&name, &location]))
+                }).collect();
+                self.report_page(id, "/U", "", page, lines);
+            }
             "/CREATE" => self.new_game(id, arg, None),
             "/J" => {
                 if self.broker.creating.contains_key(&id)
@@ -293,6 +361,22 @@ impl Server {
                     return;
                 };
                 let g = &self.games[&n];
+                if g.reopen.open() {
+                    if g.creator == id {
+                        self.resume_open_room(n);
+                    } else {
+                        self.say(id, "notice.room_creator_only");
+                    }
+                    return;
+                }
+                if g.reopen.waiting_for_admission() {
+                    self.say(id, "notice.open_capture_pending");
+                    return;
+                }
+                if g.spectators.contains(&id) {
+                    self.say(id, "notice.joined_as_spectator");
+                    return;
+                }
                 if g.direct.is_some() {
                     self.say(id, "notice.wait_for_the_direct_peer");
                     return;
@@ -303,7 +387,7 @@ impl Server {
                 }
                 if g.seats.iter().any(|i| {
                         !self.users[i].enhanced
-                            || self.config.as_ref().unwrap().ready && !self.users[i].ready
+                            || self.config.as_ref().unwrap().ready && !g.spectators.contains(i) && !self.users[i].ready
                     })
                 {
                     self.say(id, "notice.start_needs_ready_n_clients");
@@ -369,8 +453,14 @@ impl Server {
                         &if u.udp { "UDP" } else { "TCP" }, &ping, &uid, &address]);
                     let access = self.access(other);
                     let location = self.location(other);
-                    self.tell(id, &s);
-                    self.tell(id, &self.message("reply.access", &[&access, &location]));
+                    let access = self.message("reply.access", &[&access, &location]);
+                    if id != OPERATOR && self.playing(id) || !rest.is_empty() {
+                        let page = if rest.is_empty() { 1 } else { rest.parse().unwrap_or(0) };
+                        self.report_page(id, &format!("/INFO {first}"), "", page, vec![s, access]);
+                    } else {
+                        self.tell(id, &s);
+                        self.tell(id, &access);
+                    }
                 } else if c == "/IGNORE" {
                     let max = self.config.as_ref().unwrap().ignores;
                     let ignored = if id == OPERATOR {
@@ -515,7 +605,7 @@ impl Server {
         }
     }
     // Every client acknowledges the same ROM before the existing SRAM/checksum barrier.
-    fn start_assigned(&mut self, n: u32, id: Id, rom: Vec<u8>) -> Result<()> {
+    pub(super) fn start_assigned(&mut self, n: u32, id: Id, rom: Vec<u8>) -> Result<()> {
         let r = self.rooms.get_mut(&Place::Game(n)).unwrap();
         if r.locked || r.players.values().any(|p| p.joining.is_some()) {
             return Err("room busy");
@@ -537,7 +627,7 @@ impl Server {
         });
         r.broadcast(None, &request)
     }
-    fn muted(&self, id: Id) -> bool {
+    pub(super) fn muted(&self, id: Id) -> bool {
         id != OPERATOR
             && self
                 .acl
@@ -606,7 +696,7 @@ impl Server {
         }
         if let Some(n) = game {
             let seats = &self.games[&n].seats;
-            if command == "/P" && settings.max < seats.len() {
+            if command == "/P" && settings.max < self.games[&n].player_count() {
                 self.say(id, "notice.invalid_or_disabled_room_setting");
                 return;
             }
@@ -638,7 +728,7 @@ impl Server {
     }
     pub(super) fn set_save(&mut self, n: u32, owner: Option<Id>) {
         let r = self.rooms.get_mut(&Place::Game(n)).unwrap();
-        r.owner = owner;
+        r.owner = owner.filter(|id| !r.players[id].spectator);
         for i in r.ids() {
             let role = r.role_byte(i);
             if r.send(i, &[role]).is_err() {
@@ -671,6 +761,33 @@ impl Server {
         let ip = self.users.get(&id).map_or(IpAddr::from([0; 4]), |u| u.ip);
         let role = if id == OPERATOR { 2 } else { self.role(ip) };
         let cfg = self.config.as_ref().unwrap();
+        if role == 0 && cfg.self_verify && matches!(c, "/VERIFY" | "/UNVERIFY") {
+            let name = self.name(id).to_owned();
+            if (!first.is_empty() && !first.eq_ignore_ascii_case(&name)) || !rest.is_empty() || !valid_name(&name) {
+                self.say(id, "notice.verify_self_only");
+                return;
+            }
+            let mut acl = self.acl.clone();
+            acl.self_verified.retain(|&owner, (nick, seen)| self.self_reservation_active(owner, nick, *seen));
+            if c == "/VERIFY" {
+                if acl.verified.contains_key(&name) || acl.self_verified.get(&ip).is_some_and(|(nick, _)| *nick != name) {
+                    self.say(id, "notice.verify_self_limit");
+                    return;
+                }
+                acl.self_verified.insert(ip, (name, now()));
+            } else if !acl.self_verified.get(&ip).is_some_and(|(nick, _)| *nick == name) {
+                self.say(id, "notice.verify_self_missing");
+                return;
+            } else {
+                acl.self_verified.remove(&ip);
+            }
+            if self.update_acl(acl) {
+                self.say(id, if c == "/VERIFY" { "notice.verify_self_saved" } else { "notice.verify_self_removed" });
+            } else {
+                self.say(id, "notice.could_not_save_moderation_state");
+            }
+            return;
+        }
         if role == 0
             || role < 2
                 && (matches!(c, "/MOD" | "/UNMOD")
@@ -702,10 +819,9 @@ impl Server {
                     }
                 }
             }
-            self.say(id, "notice.restrictions");
-            for s in lines {
-                self.tell(id, &s)
-            }
+            lines.insert(0, self.message("notice.restrictions", &[]));
+            let page = if first.is_empty() { 1 } else { first.parse().unwrap_or(0) };
+            self.report_page(id, "/BANLIST", "", page, lines);
             return;
         }
         let mut a = self.acl.clone();
@@ -748,6 +864,9 @@ impl Server {
             {
                 self.say(id, "notice.protected_identity");
                 return;
+            }
+            if c == "/VERIFY" || ips.is_empty() {
+                a.self_verified.retain(|_, (nick, _)| nick != &name);
             }
             if c == "/VERIFY" {
                 set.extend(ips);

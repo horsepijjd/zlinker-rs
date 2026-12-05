@@ -2,10 +2,13 @@
 name = "zlinker-rs"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.85"
 publish = false
 default-run = "zlinker-rs"
 autobins = false
+
+[package.metadata.github-release]
+files = ["README.md", "DEPLOYMENT.md", "DIRECTORY.md", "PUBLIC.md", "RELEASE-NOTES.md", "zlinker.conf.example", "messages.properties.example", "logging.conf.example"]
 
 [[bin]]
 name = "zlinker-private"
@@ -16,3 +19,9 @@ name = "zlinker-rs"
 path = "src/bin/zlinker-rs.rs"
 test = false
 bench = false
+
+[dependencies]
+rustls = { version = "0.23.19", default-features = false, features = ["ring", "std", "tls12"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

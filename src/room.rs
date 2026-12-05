@@ -25,6 +25,7 @@ struct StockPadRelease {
 
 struct Player {
     extended: bool,
+    spectator: bool,
     // Every stock client initially owns pad 2. A second one must release
     // that local pad before the server can toggle it to remote.
     joining: Option<StockPadRelease>,
@@ -63,6 +64,8 @@ pub struct Room {
     locked: bool,
     state_sender: Option<Id>,
     load_requester: Option<Id>,
+    menu_requested: bool,
+    failed_spectators: std::collections::BTreeSet<Id>,
     legacy_sram: Option<usize>,
     last_pad: [[u8; 3]; 5],
 }
@@ -165,6 +168,15 @@ impl Room {
     }
 
     fn send_frame(&mut self, id: Id, data: &[u8]) -> Result<()> {
+        if self.players[&id].spectator {
+            let player = &self.players[&id];
+            let full = player.udp_frames.as_ref().is_some_and(|out| out.len() >= 256)
+                || player.output.len() >= 16 * 1024;
+            if full {
+                self.failed_spectators.insert(id);
+                return Ok(());
+            }
+        }
         if let Some(out) = self.udp_frames(id) {
             if out.len() >= 256 {
                 return Err("slow frame receiver");
@@ -264,6 +276,7 @@ impl Room {
             id,
             Player {
                 extended,
+                spectator: false,
                 joining: joining.then_some(StockPadRelease {
                     command: 4,
                     released: false,
@@ -545,20 +558,7 @@ impl Room {
                 }
                 load.failed |= cmd != 11;
                 load.waiting.retain(|i| *i != id);
-                if !load.waiting.is_empty() {
-                    return Ok(());
-                }
-                let load = self.loading.take().unwrap();
-                if load.failed {
-                    self.locked = false;
-                    return self.broadcast(None, &[13]);
-                }
-                for other in self.ids() {
-                    if other == load.initiator || self.players[&other].extended {
-                        self.send(other, &[11])?;
-                    }
-                }
-                Ok(())
+                self.finish_rom_load()
             }
             233 | 234 => self.sram_offer(id, msg),
             14 => {
@@ -614,6 +614,23 @@ impl Room {
             255 => Err("client left"),
             _ => Err("unknown lobby command"),
         }
+    }
+
+    fn finish_rom_load(&mut self) -> Result<()> {
+        if self.loading.as_ref().map_or(true, |load| !load.waiting.is_empty()) {
+            return Ok(());
+        }
+        let load = self.loading.take().unwrap();
+        if load.failed {
+            self.locked = false;
+            return self.broadcast(None, &[13]);
+        }
+        for other in self.ids() {
+            if other == load.initiator || self.players[&other].extended {
+                self.send(other, &[11])?;
+            }
+        }
+        Ok(())
     }
 
     fn sram_offer(&mut self, id: Id, msg: &[u8]) -> Result<()> {
@@ -709,7 +726,9 @@ impl Room {
     }
 
     fn drain_frames(&mut self) -> Result<()> {
-        while !self.players.is_empty() && self.players.values().all(|p| !p.frames.is_empty()) {
+        while self.players.values().any(|p| !p.spectator)
+            && self.players.values().filter(|p| !p.spectator).all(|p| !p.frames.is_empty())
+        {
             self.relay_frame()?;
         }
         Ok(())
@@ -718,6 +737,9 @@ impl Room {
     fn relay_frame(&mut self) -> Result<()> {
         let mut frames = Vec::new();
         for (&peer, p) in &mut self.players {
+            if p.spectator {
+                continue;
+            }
             let frame = p.frames.pop_front().unwrap();
             if frame[0] & 2 != 0 {
                 let mut input = frame[2..].chunks_exact(3);
@@ -741,6 +763,7 @@ impl Room {
             if self.players[&id].request_menu {
                 flags |= 8;
             }
+            self.menu_requested |= flags & 8 != 0;
             if self.players[&id].release_remote {
                 flags |= 2;
                 self.player(id).release_remote = false;
@@ -788,6 +811,7 @@ impl Room {
                 if self.players.values().all(|p| p.return_ack) {
                     self.broadcast(None, &[253])?;
                     self.load_requester = None;
+                    self.menu_requested = false;
                     self.player_chat_closed = false;
                     for p in self.players.values_mut() {
                         p.mode = Mode::Lobby;

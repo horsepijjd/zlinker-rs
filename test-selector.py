@@ -117,11 +117,15 @@ def click(h,x,y):
         time.sleep(.100)
 
 
-def type_line(h,text):
+def type_text(h,text):
     for c in text:
         vk = {"/":191, " ":32}.get(c,ord(c))
         send(h,0x100,vk,0)
         time.sleep(.028)
+
+
+def type_line(h,text):
+    type_text(h,text)
     send(h,0x100,13,0)
 
 
@@ -154,6 +158,17 @@ def main():
     options = parser.parse_args()
     def capture_case(name, h):
         screenshot(options.screenshots,name,h)
+
+    def toggle_old_ui(h):
+        click(h,208,8); click(h,206,31)
+        wait(lambda:matches(h,147,87,"OLD NETPLAY UI"),"missing UI preference")
+        click(h,138,86); click(h,242,25)
+
+    def wait_for_nickname(h):
+        wait(lambda:matches(h,7,22,"CHANGE NICKNAME"),"missing nickname prompt")
+        assert matches(h,12,36,"YOU NEED TO CHANGE YOUR NICKNAME.")
+        assert matches(h,12,49,"NEW NICK:")
+        assert not matches(h,12,90,"GAME"), "nickname prompt showed game list"
 
     with tempfile.TemporaryDirectory() as td:
         work = Path(td)
@@ -214,6 +229,24 @@ def main():
                 s.sendall(b"ID\xde138n\x01N"+nick+b"\0")
                 query(s,nick,b"/CREATE "+(name if i==9 else nick),b"CREATED #")
             observer=sockets[0]
+            p=native(["/TCCN2","HOST0",td,"::1"])
+            h=wait(lambda:selector(p),"duplicate nickname client did not open")
+            wait_for_nickname(h)
+            capture_case("selector-change-nickname",h)
+            type_line(h,"HOST1")
+            wait(lambda:matches(h,12,36,"NICKNAME UNAVAILABLE. TRY AGAIN."),
+                 "missing nickname retry after pressing Enter")
+            toggle_old_ui(h)
+            wait(lambda:matches(h,7,22,"CONNECTED TO [::1]:"+str(port)),
+                 "old UI showed the nickname prompt")
+            type_line(h,"/NICK HOST2")
+            toggle_old_ui(h)
+            wait(lambda:matches(h,12,36,"NICKNAME UNAVAILABLE. TRY AGAIN."),
+                 "new UI lost nickname restriction after toggling")
+            type_text(h,"RENAME")
+            click(h,36,68)
+            wait(lambda:matches(h,12,90,"GAME"),"Change button did not admit the client")
+            p.kill(); p.wait()
             for mode in ("enter","double-click","button"):
                 host = "0000:0000:0000:0000:0000:0000:0000:0001" if mode=="button" else "::1"
                 p=native(["/TCCN2","PLAYER",td,host])
@@ -234,8 +267,8 @@ def main():
                 assert matches(h, x+2, y+2, title(38))
                 wait(lambda:at(7,80).startswith("HOST0"),"first room should begin with the game name")
                 assert not matches(h, x+17, y+185, "1"), "controller displayed before a ROM was loaded"
-                wait(lambda:at(7,58,1)=="_", "missing lobby caret")
-                wait(lambda:at(7,58,1)=="", "lobby caret did not blink")
+                wait(lambda:matches(h,x+8,y+59,"_"), "missing lobby caret")
+                wait(lambda:not matches(h,x+8,y+59,"_"), "lobby caret did not blink")
                 pixels=screen(h)
                 assert any("FRIDAY NIGHT" in read_line(pixels,x+7,y+15+8*j) for j in range(5))
                 type_line(h,"/MYIP")
@@ -255,9 +288,7 @@ def main():
                 # Toggling during a legacy caret blink used to write to address zero.
                 for attempt in range(3):
                     for old_ui in (True, False):
-                        click(h,208,8); click(h,206,31)
-                        wait(lambda:matches(h,147,87,"OLD NETPLAY UI"),"missing UI preference")
-                        click(h,138,86); click(h,242,25)
+                        toggle_old_ui(h)
                         if old_ui:
                             wait(lambda:not in_lobby_view(),"old UI did not activate")
                             assert matches(h,x+2,y+2,title(29))
@@ -303,6 +334,20 @@ def main():
                 wait(lambda:not in_lobby_view(),"room still shows selector")
                 send(h,0x8089,0,15*65536+5)  # keep the pointer clear of the glyphs
                 wait(lambda:matches(h,x+6,y+130,"PLAYER SELECT"),"game controls missing inside a room")
+                if mode=="enter":
+                    type_line(h,"/GAMEINFO")
+                    try:
+                        wait(lambda:matches(h,x+7,y+31,"CREATOR HOST9"),"game info did not open in its own window")
+                    except AssertionError:
+                        capture_case("selector-gameinfo-failure",h)
+                        raise
+                    capture_case("selector-gameinfo",h)
+                    click(h,x+210,y+187)
+                    wait(lambda:matches(h,x+6,y+130,"PLAYER SELECT"),"game info Back did not restore the room")
+                    type_line(h,"/GAMEINFO")
+                    wait(lambda:matches(h,x+7,y+31,"CREATOR HOST9"),"game info did not reopen")
+                    send(h,0x100,27,0)
+                    wait(lambda:matches(h,x+6,y+130,"PLAYER SELECT"),"Escape did not restore the room")
                 type_line(h,"/ME WAVES")
                 wait(lambda:any(matches(h,x+8,y+17+row*8,"*PLAYER WAVES") for row in range(12)),
                      "sender did not receive room action")
@@ -315,8 +360,8 @@ def main():
             query(sockets[9],b"HOST9",b"/PW",b"UPDATED")
             p=native(["zsnes://[::1]:"+str(port)+"/game/9/udp"])
             h=wait(lambda:selector(p),"first-use nickname window")
-            wait(lambda:read_line(screen(h),12,90,4)=="GAME","missing admission lobby")
-            type_line(h,"/NICK LINKUSER")
+            wait_for_nickname(h)
+            type_line(h,"LINKUSER")
             query(observer,b"HOST0",b"/G ZP",b"#9 ")
             deadline=time.monotonic()+12
             while time.monotonic()<deadline:
@@ -334,10 +379,11 @@ def main():
                 return query(observer,b"HOST0",b"/MYIP",b"YOUR IP ::1\0")
             solo=native(["/TCCN2","SOLO",td,"::1"], solo=True)
             h=wait(lambda:selector(solo),"solo emulator did not open")
-            wait(lambda:b"#10 STARTED" in report(b"/G ZS"),"solo ROM did not start")
-            wait(lambda:b"#10 OPEN" in report(b"/G ZS"),"solo ROM did not return to the GUI")
-            wait(lambda:any(matches(h,x+6,y+130,"PLAYER SELECT") for x,y in ((5,20),(30,30))),
-                 "room controls after gameplay")
+            wait(lambda:b"#10 STARTED" in report(b"/G 2 ZS"),"solo ROM did not start")
+            def room_controls():
+                return any(matches(h,x+6,y+130,"PLAYER SELECT") for x,y in ((5,20),(30,30)))
+            wait(lambda:not room_controls(), "solo client did not enter gameplay")
+            wait(room_controls, "room controls after gameplay")
             capture_case("selector-solo-return",h)
             type_line(h,"/L")
             wait(lambda:matches(h,12,90,"GAME"), "solo client did not return to the selector")
@@ -370,13 +416,13 @@ def main():
             wait(lambda:red_check(3), "could not enable a quasi-room controller")
             capture_case("selector-controller-boxes",h)
             type_line(h,"/J 8")
-            wait(lambda:b"P2 SOLO" in report(b"/GAMEINFO 8"), "solo client did not rejoin")
-            info=report(b"/GAMEINFO 8")
+            wait(lambda:b"P2 SOLO" in report(b"/GAMEINFO #8 U"), "solo client did not rejoin")
+            info=report(b"/GAMEINFO #8 U")
             assert b"P2 SOLO" in info and b"PADS 2\0" in info
             wait(lambda:any(matches(h,x+6,y+130,"PLAYER SELECT") for x,y in ((5,20),(30,30))),
                  "room controls after reassignment")
             capture_case("selector-reassigned-controller",h)
-            print("Verified native scrollbars, title, blinking caret, room details, action echo, Enter, double-click, JOIN, IPv6 UDP deep link, solo controller toggles after gameplay, and reassignment on rejoin.")
+            print("Verified nickname retries and Old Netplay UI, game info, selector controls, IPv6 UDP game links, and controller reassignment.")
         finally:
             for s in sockets: s.close()
             for p in clients+[server]:

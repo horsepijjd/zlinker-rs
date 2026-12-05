@@ -43,7 +43,7 @@ def run(exe):
 
                     for form in (b"/HELP S", b"/HELP /S"):
                         command(form, b"LOCAL START HELP")
-                    command(b"/HELP /Opengames", b"/O [FIELDS] OR /OPENGAMES [FIELDS] LIST JOINABLE GAMES.")
+                    command(b"/HELP /Opengames", b"/O [PAGE] [FIELDS] LIST JOINABLE GAMES.")
                     command(b"/CREATE FIXTURE", b"ROOM FIXTURE HAS NUMBER 0")
                     for form in (b"/HELP S", b"/HELP /S"):
                         command(form, b"LOCAL START HELP")

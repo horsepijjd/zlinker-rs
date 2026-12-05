@@ -9,9 +9,9 @@ cargo build --release --locked --offline
 python3 -B benchmark_network.py --iterations 1000
 ```
 
-The script launches the production lobby on ephemeral TCP and UDP loopback ports. It keeps 32 TCP hosts connected with one room each and then requests the full room-name list over persistent TCP and reliable UDP connections. It sends one request at a time and checks for the last fixture room.
+The script launches the production lobby on ephemeral TCP and UDP loopback ports. It keeps 32 TCP hosts connected with one room each and then requests all three pages of room names over persistent TCP and reliable UDP connections. Each measured operation checks the final room on each page.
 
-Sample measured on Windows x64, Intel Core i3-1215U, Python 3.10.19, rustc 1.100.0.
+Historical sample from the earlier single-page format, measured on Windows x64, Intel Core i3-1215U, Python 3.10.19, rustc 1.100.0.
 
 | Workload | Requests | Wall s | CPU s | Peak MiB | Req/s | p50 ms | p95 ms | Rx KiB/s | Tx KiB/s |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -22,7 +22,7 @@ Sample measured on Windows x64, Intel Core i3-1215U, Python 3.10.19, rustc 1.100
 
 ## Protocol and operator benchmarks
 
-Run `python3 -B benchmark.py` from the checkout with Python 3 and Cargo on PATH. The script builds offline in release mode. Each workload runs in a fresh process. Wall time covers the timed loop. CPU seconds include user and kernel time for the whole server or test process. Peak MiB is the operating system's peak resident working set, including the executable, allocator and setup. The optional `master-http` workload uses a sibling `ZBattle-II` checkout or the path set in `ZBATTLE_II_DIR`.
+Run `python3 -B benchmark.py` from the checkout with Python 3 and Cargo on PATH. The script builds offline in release mode. Each workload runs in a fresh process. Wall time covers the timed loop. CPU seconds include user and kernel time for the whole server or test process. Peak MiB is the operating system's peak resident working set, including the executable, allocator and setup. The optional `master-http` workload uses the release build in a sibling `ZBattle-II` checkout or the executable at `ZBATTLE_II_SERVER`.
 
 Measured on Windows x64, Intel Core i3-1215U, using rustc 1.100.0.
 

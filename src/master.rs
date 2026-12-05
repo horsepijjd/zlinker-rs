@@ -1,9 +1,12 @@
-use crate::room::public::{config::Config, Server};
+mod http;
+mod tls;
+
 use crate::logging::{self, Level};
-use std::io::Write;
-use std::process::{Command, Stdio};
+use crate::room::public::{config::Config, Server};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::time::{Duration, Instant};
+
+pub(crate) use http::Endpoint;
 
 pub struct Publisher {
     proof: Option<(String, String)>,
@@ -17,10 +20,13 @@ impl Publisher {
         if !cfg.master_enabled {
             return None;
         }
-        let url = cfg.master_url.clone()?;
+        let endpoint = cfg.master_url.clone()?;
+        let ca_file = cfg.master_ca_file.clone();
         let proof = if cfg.master_token.is_none() {
             let bytes = random_bytes()
-                .map_err(|e| logging::event(Level::Error, format_args!("directory randomness: {e}")))
+                .map_err(|e| {
+                    logging::event(Level::Error, format_args!("directory randomness: {e}"))
+                })
                 .ok()?;
             let hex = |s: &[u8]| s.iter().map(|b| format!("{b:02x}")).collect::<String>();
             Some((hex(&bytes[..16]), hex(&bytes[16..])))
@@ -35,38 +41,13 @@ impl Publisher {
         let (reports, queue) = sync_channel::<(String, usize)>(1);
         std::thread::spawn(move || {
             for (report, games) in queue {
-                let result = (|| -> std::io::Result<bool> {
-                    let mut child = Command::new("curl")
-                        .args([
-                            "--disable",
-                            "--silent",
-                            "--show-error",
-                            "--fail",
-                            "--max-time",
-                            "6",
-                            "--proto",
-                            "=https,http",
-                            "--header",
-                            &format!("X-ZBattle-Stats: {user_limit} {games}"),
-                            "--data-binary",
-                            "@-",
-                            "--url",
-                            &url,
-                        ])
-                        .stdin(Stdio::piped())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()?;
-                    let written = writeln!(
-                        child.stdin.take().unwrap(),
-                        "{token}\n{}",
-                        report.trim_end_matches('\n')
+                let body = format!("{token}\n{}\n", report.trim_end_matches('\n'));
+                let result = endpoint.post(ca_file.as_deref(), user_limit, games, &body);
+                if let Err(error) = result {
+                    logging::event(
+                        Level::Warn,
+                        format_args!("master directory update failed: {error}"),
                     );
-                    let status = child.wait()?;
-                    Ok(written.is_ok() && status.success())
-                })();
-                if !matches!(result, Ok(true)) {
-                    logging::event(Level::Warn, format_args!("master directory update failed: check URL, token and curl"));
                 }
             }
         });

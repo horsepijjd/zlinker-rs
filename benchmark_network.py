@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parent
 GAME_COUNT = 32
 HELLO = b"ID\xde136 \x01\x01"
 WELCOME = b"/HELP FOR COMMANDS"
-LAST_GAME = b"GAME31\0"
+# Lobby reports reserve one of the first page's eleven rows for the heading.
+PAGES = [(1, 9), (2, 20), (3, 31)]
 
 
 def benchmark(exe, iterations):
@@ -35,8 +36,9 @@ def benchmark(exe, iterations):
         warmup.send(tcp, HELLO)
         warmup.read_until(tcp, WELCOME)
         def tcp_list(traffic):
-            traffic.send(tcp, b"\x02BENCHTCP>/G R\0")
-            traffic.read_until(tcp, LAST_GAME)
+            for page, last_game in PAGES:
+                traffic.send(tcp, f"\x02BENCHTCP>/G {page} R\0".encode("ascii"))
+                traffic.read_until(tcp, f"GAME{last_game:02d}\0".encode("ascii"))
 
         print_header()
         measure(child, "native TCP room list", iterations, tcp_list)
@@ -48,7 +50,9 @@ def benchmark(exe, iterations):
         udp.exchange(warmup, HELLO, WELCOME)
 
         def udp_list(traffic):
-            udp.exchange(traffic, b"\x02BENCHUDP>/G R\0", LAST_GAME)
+            for page, last_game in PAGES:
+                udp.exchange(traffic, f"\x02BENCHUDP>/G {page} R\0".encode("ascii"),
+                             f"GAME{last_game:02d}\0".encode("ascii"))
 
         measure(child, "native UDP room list", iterations, udp_list)
 

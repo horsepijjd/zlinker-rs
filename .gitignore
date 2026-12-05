@@ -1,4 +1,5 @@
 /target/
+/dist/
 /zlinker.conf
 /messages.properties
 /logging.conf

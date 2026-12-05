@@ -13,6 +13,23 @@ Copy [messages.properties.example](messages.properties.example) to `messages.pro
 
 Open **Lobby console** in ZLinkerConsole to see the live user and game lists. Type ordinary text to chat or a slash command to administer the server. For example, `/INFO ALICE` includes the address, and `/STOPGAME 3` closes room 3. Double-click a game or enter `/J 3` to observe it and use its room controls. Use `/L` to return to the lobby. The console occupies no player ID or controller seat. From the console, `/CREATE ALICE Friday` creates a room with connected lobby user ALICE as its creator.
 
+## Matterbridge chat
+
+Configure [Matterbridge's REST API](https://github.com/42wim/matterbridge/wiki/API) and add its `api` account as a two-way member of each gateway you want to offer. Give zlinker a dedicated API account and listener. Reading `/api/messages` drains that account's buffer, so it needs one reader. Run zlinker with `curl` on its path and add these settings to `zlinker.conf`.
+
+```ini
+matterbridge_address=127.0.0.1:4242
+matterbridge_token=your-api-token
+matterbridge_gateways=lobby,arcade
+matterbridge_room_access=verified
+```
+
+`matterbridge_address` is an IP and port on the Matterbridge REST listener. Keep this HTTP endpoint on loopback or a trusted network. Use an empty token if the API account has no token. The gateway list contains the exact names from Matterbridge's configuration. Leave the address unset to disable the integration.
+
+Type `/BRIDGE` to see the available gateways and current link, `/BRIDGE arcade` to connect the current room, or `/BRIDGE OFF` to disconnect it. Each room starts unlinked. The lobby link is available only to admins and the server console. In rooms, `matterbridge_room_access` sets who can change the link and whose chat is relayed out. Choose `off`, `admin` (the default), `mod`, `verified`, or `all`. Each level includes those above it. All members of a linked room can read chat from the gateway. The bridge uses public chat and actions in that scope. Direct peer-to-peer chat bypasses the server after handoff.
+
+In a linked room, anyone allowed to manage the link can use `/BRIDGE ALL ON` to relay public chat and actions from every participant. Use `/BRIDGE ALL OFF` to return to relaying chat from users who meet the configured access level. Disconnecting or selecting a different gateway resets the setting.
+
 ## Flood control
 
 The example configuration enables `chat_flood_seconds` and `create_game_flood_seconds` at two seconds each. The chat cooldown is shared across lobby chat, room chat, `/ME`, `/LME`, `/LMSG`, and `/MSG`. Room creation includes `/CREATE` and creation by loading a ROM. Operators, administrators, and moderators are exempt from these two cooldowns. The repeat-join limit counts consecutive admissions from the same IP in a room over `join_flood_seconds`. Administrators are exempt.
@@ -31,19 +48,26 @@ Connect through **Netplay → Internet**. A client advertising a version ending 
 
 Load a ROM from the public lobby to create a room assigned to that filename. The client receives the ROM-not-found response, clears its chat area, and enters the room. The creator can type `/S` to start the assigned ROM with one to five enhanced players. Missing cartridges can be transferred when the server permits it. Alternatively, type `/CREATE room name`, invite players, then load the same ROM through the usual netplay box. A game can have up to five players.
 
+In a server-hosted room, the creator can use `/SPECTATOR ON` to let up to eight overflow ZSNES-N clients watch. Spectators can chat and receive game data. Controller selection, ROM and state transfers initiated by a spectator, and gameplay controls are blocked. `/SPECTATOR OFF` stops new spectators from joining. A started room stays closed to new members when players return to the menu. If everyone in the room is using an updated 1.38N client, the creator can type `/OPEN` during play or from the room menu. The game pauses at a checkpoint, and the next admitted player or spectator automatically resumes it with the current save state and SRAM. The creator can also type `/S` to resume without adding anyone. Stock ZSNES lacks the controller-map and checkpoint commands used for these features.
+
 | Player command | Effect |
 |---|---|
-| `/HELP [command]` | Show a command summary or help for one command. `/HELP S` and `/HELP /S` work in the lobby and in a room. |
-| `/G [fields]`, `/O [fields]` | List all games or games you can join directly. `/GAMES` and `/OPENGAMES` are aliases. `/G RU` shows room and creator. |
+| `/HELP [page] [command]` | Show the command summary or help for one command. `/HELP 2` opens the second page. `/HELP S` and `/HELP /S` work in the lobby and in a room. |
+| `/BRIDGE [gateway\|OFF]` | List Matterbridge gateways or change the active link if your access level allows it. |
+| `/BRIDGE ALL ON\|OFF` | Toggle relay of all participants' chat in the linked room. Requires permission to manage the link. |
+| `/G [page] [fields]`, `/O [page] [fields]` | List all games or games you can join directly. `/GAMES` and `/OPENGAMES` are aliases. `/G 2 RU` shows room and creator on page 2. |
+| `/U [page]`, `/USERS [page]` | List connected nicknames and their lobby or room. |
 | `/J id [password]`, `/L` | Enter or leave a room. ZSNES-N receives a free controller on entry. Original ZSNES keeps its checked controllers and must uncheck any already occupied in the destination. The creator leaving closes the room. During ordinary gameplay each departing player can continue alone and join another room on the same connection. A leave during setup waits for the transfer or startup barrier. |
 | `/R` | Toggle readiness on servers that require it. Every participant, including the creator, must be ready. |
 | `/MSG user text`, `/IGNORE user` | Send private chat, or toggle an ignore for the current connection. Private messages reach users in room-only chat. |
 | `/LOBBY ON\|OFF`, `/LMSG text`, `/LME action` | ON includes lobby chat in your room. OFF hides it. `/LMSG` and `/LME` address the lobby. The `(L)` prefix appears only inside rooms. |
 | `/MYIP` | Show your IP as seen by the server. |
-| `/GAMEINFO [id]` | Show room settings and each player's seat, name, transport, delay, readiness and controllers. The connection line reports `CHAT` for chat rooms and the protocol and port for a direct room, for example `CONNECTION P2P UDP 27886`. Omit the ID for your current room. |
-| `/INFO user` | Show location, access level, version, transport and the latest measured round-trip time for enhanced clients. Moderators see the user ID and administrators also see the address. |
+| `/GAMEINFO [page] [#room] [fields]` | Show room settings and players. `/GAMEINFO` in a room opens the game info window in the updated 1.38N UI. `/GAMEINFO 2` shows chat page 2 of the current room. `/GAMEINFO 2 #3` shows page 2 of room 3. |
+| `/INFO user [page]` | Show location, access level, version, transport and the latest measured round-trip time for enhanced clients. Moderators see the user ID and administrators also see the address. |
 
 Room fields are **Z** ID, **R** room name, **U** creator, **V** version, **P** current/maximum players, **S** start status, **T** transport restriction, **Q** password, **W** individual delay and **Y** state policy. T, W and Y appear only for nondefault settings. Room IDs and user IDs have separate counters starting at zero. A wrap skips every occupied ID. Use nicknames or `#userID` to target a connected player.
+
+For `/GAMEINFO`, choose **N** name, **H** host, **V** version, **C** connection, **S** status, **P** player count, **R** ROM, **Q** password, **T** ROM transfers, **A** states, **M** start mode, **B** battery save, **D** delay, **K** back buffer, **E** readiness or **U** seats. `/GAMEINFO HPBU` shows host, player count, save source and seats. In-game chat pages use up to three lines, including the next-page prompt. Menu chat pages show more rows at once.
 
 ## Creator controls
 
@@ -53,7 +77,9 @@ Set these options in the lobby to choose your defaults for rooms you create duri
 |---|---|
 | `/P 1–5`, `/PW [password]`, `/CON ANY\|TCP\|UDP` | Set capacity, set or clear the password, or restrict new joins by transport. |
 | `/KICK user`, `/ROOMBAN user` | Return a player to the lobby. A room ban also blocks their IP from rejoining this room. A creator with regular user privileges may also type `/BAN user`. |
-| `/SAVE seat` | Select the starting SRAM by join order, beginning at 1. **Local** selects the creator, **Remote** selects seat 2, and **None** clears starting SRAM. Each emulator still writes saves to its own configured directory. |
+| `/SPECTATOR ON\|OFF` | Allow or stop admitting overflow spectators in the room. |
+| `/OPEN` | Reopen a started room of updated 1.38N clients and capture the current game for the next join. |
+| `/SAVE seat`, `/SAVE 0`, `/SAVE NONE` | Select the starting SRAM by join order, beginning at 1. Use `0` or `NONE` to clear starting SRAM. Each emulator writes saves to its own configured directory. |
 | `/STATE ON\|OFF\|NONE` | Allow state transfer for everyone, the creator only, or nobody. Server-wide `no_states=true` enforces NONE. |
 | `/STARTMODE HOST\|ANY\|NONE` | Let only the host, any room member, or nobody load a ROM or start the game. |
 | `/ROM ON\|OFF` | Enable or disable missing-ROM delivery for the room within the server's `rom_transfer` policy. |
@@ -62,6 +88,8 @@ Set these options in the lobby to choose your defaults for rooms you create duri
 ## Moderation
 
 Privilege and restrictions follow the connecting IP address. Add one `admin=IP` line per administrator. The server saves moderators, username reservations, bans and mutes in the configured state file. User and game counters reset on restart.
+
+Set `self_verify=true` to let regular users reserve their current nickname with `/VERIFY` and release it with `/UNVERIFY`. Each IP can hold one self-verification. `self_verify_timeout_seconds` defaults to 2,592,000 seconds and expires a reservation if the IP stops signing in with that nickname. Set it to `0` to keep reservations until released. Self-verifications persist if the operator configures a state file.
 
 | Command | Effect |
 |---|---|
