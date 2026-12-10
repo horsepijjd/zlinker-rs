@@ -1,6 +1,6 @@
 [package]
 name = "zlinker-rs"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 rust-version = "1.85"
 license = "GPL-2.0-or-later"
@@ -9,7 +9,7 @@ default-run = "zlinker-rs"
 autobins = false
 
 [package.metadata.github-release]
-files = ["LICENSE", "README.md", "DEPLOYMENT.md", "DIRECTORY.md", "PUBLIC.md", "RELEASE-NOTES.md", "zlinker.conf.example", "messages.properties.example", "logging.conf.example"]
+files = ["LICENSE", "README.md", "DEPLOYMENT.md", "DIRECTORY.md", "PUBLIC.md", "RELEASE-NOTES.md", "zlinker.conf.example", "messages.properties.example", "logging.conf.example", "crypto.conf.example", "acme.json.example"]
 
 [[bin]]
 name = "zlinker-private"
@@ -22,7 +22,11 @@ test = false
 bench = false
 
 [dependencies]
-rustls = { version = "0.23.19", default-features = false, features = ["ring", "std", "tls12"] }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+
+[build-dependencies]
+cmake = "0.1.58"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

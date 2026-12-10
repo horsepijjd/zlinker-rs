@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 const RETRY: Duration = Duration::from_millis(150);
 const WINDOW: u8 = 15;
 
+pub fn is_gameplay_datagram(packet: &[u8]) -> bool {
+    matches!(packet, [4 | 5 | 12 | 13 | 17, _, _, ..] | [16, _])
+}
+
 struct Pending {
     seq: u8,
     packet: Vec<u8>,
@@ -39,7 +43,23 @@ pub struct Peer {
     repair: Instant,
 }
 
-fn transmit(socket: &UdpSocket, dest: SocketAddr, monitor: bool, msg: &[u8]) -> io::Result<()> {
+pub trait Datagram {
+    fn send_to(&self, msg: &[u8], address: SocketAddr) -> io::Result<usize>;
+}
+
+impl Datagram for UdpSocket {
+    fn send_to(&self, msg: &[u8], address: SocketAddr) -> io::Result<usize> {
+        UdpSocket::send_to(self, msg, address)
+    }
+}
+
+impl Datagram for std::cell::RefCell<crate::crypto::dtls::Session> {
+    fn send_to(&self, msg: &[u8], _: SocketAddr) -> io::Result<usize> {
+        self.borrow_mut().write(msg)
+    }
+}
+
+fn transmit(socket: &dyn Datagram, dest: SocketAddr, monitor: bool, msg: &[u8]) -> io::Result<()> {
     match socket.send_to(msg, dest) {
         Ok(n) => {
             if monitor {
@@ -184,7 +204,7 @@ impl Peer {
         }
     }
 
-    pub fn packet(&mut self, socket: &UdpSocket, data: &[u8], room: &mut Room) -> io::Result<()> {
+    pub fn packet(&mut self, socket: &dyn Datagram, data: &[u8], room: &mut Room) -> io::Result<()> {
         self.phase(room);
         match data {
             [24, b'N'] if self.extended_transport => {
@@ -253,7 +273,7 @@ impl Peer {
         Ok(())
     }
 
-    pub fn close_reason(&self, socket: &UdpSocket, reason: &str) {
+    pub fn close_reason(&self, socket: &dyn Datagram, reason: &str) {
         if self.extended_transport {
             let mut msg = vec![24, b'N'];
             msg.extend(reason.bytes().take(46));
@@ -261,13 +281,13 @@ impl Peer {
             let _ = transmit(socket, self.dest, self.monitor, &msg);
         }
     }
-    pub fn close(&self, socket: &UdpSocket) {
+    pub fn close(&self, socket: &dyn Datagram) {
         if self.extended_transport {
             let _ = transmit(socket, self.dest, self.monitor, &[24, b'N']);
         }
     }
 
-    pub fn poll(&mut self, socket: &UdpSocket, room: &mut Room) -> io::Result<()> {
+    pub fn poll(&mut self, socket: &dyn Datagram, room: &mut Room) -> io::Result<()> {
         self.phase(room);
         let now = Instant::now();
         if now - self.last_seen > Duration::from_secs(60)

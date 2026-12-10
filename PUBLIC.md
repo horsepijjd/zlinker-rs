@@ -15,7 +15,7 @@ Open **Lobby console** in ZLinkerConsole to see the live user and game lists. Ty
 
 ## Matterbridge chat
 
-Configure [Matterbridge's REST API](https://github.com/42wim/matterbridge/wiki/API) and add its `api` account as a two-way member of each gateway you want to offer. Give zlinker a dedicated API account and listener. Reading `/api/messages` drains that account's buffer, so it needs one reader. Run zlinker with `curl` on its path and add these settings to `zlinker.conf`.
+Configure [Matterbridge's REST API](https://github.com/42wim/matterbridge/wiki/API) and add its `api` account as a two-way member of each gateway you want to offer. Give ZLinker a dedicated API account and listener. Reading `/api/messages` drains that account's buffer, so it needs one reader. Add these settings to `zlinker.conf`.
 
 ```ini
 matterbridge_address=127.0.0.1:4242
@@ -84,6 +84,16 @@ Set these options in the lobby to choose your defaults for rooms you create duri
 | `/STARTMODE HOST\|ANY\|NONE` | Let only the host, any room member, or nobody load a ROM or start the game. |
 | `/ROM ON\|OFF` | Enable or disable missing-ROM delivery for the room within the server's `rom_transfer` policy. |
 | `/SAMEDELAY ON\|OFF`, `/DELAY 1–19` | Use the creator's delay or give each enhanced participant control of their own input delay. The creator controls the back buffer. |
+
+Use `stock_netplay` in `zlinker.conf` to set the public server's policy for original ZSNES clients.
+
+| Value | Effect |
+|---|---|
+| `off` (default) | Allow all five controllers and up to five active players. |
+| `warn` | Allow both. Warn a player who selects controller 4 or 5 or sets `/P 4` or `/P 5`. Notify the room when a fourth or fifth active player joins. |
+| `block` | Cap stock room capacity at three active players and reject `/P 4` and `/P 5`. Controllers 4 and 5 remain unavailable. If selected in the stock client, they must be unchecked before anyone can start the game. |
+
+Customize the text in `messages.properties` with `notice.stock_controllers_warning`, `notice.stock_players_warning`, `notice.stock_controllers_blocked`, `notice.stock_controllers_start_blocked`, and `notice.stock_players_blocked`.
 
 ## Moderation
 

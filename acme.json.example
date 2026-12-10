@@ -1,0 +1,7 @@
+{
+  "domain": "netplay.example.com",
+  "email": "operator@example.com",
+  "accept_terms": false,
+  "state_dir": "acme",
+  "http_port": 80
+}

@@ -55,9 +55,19 @@ impl Server {
             self.set_save(n, Some(id));
         }
         self.set_delays(n);
-        self.tell(id, &self.message("reply.joined", &[&n]));
-        if self.games[&n].spectators.contains(&id) {
-            self.say(id, "notice.joined_as_spectator");
+        let spectator = self.games[&n].spectators.contains(&id);
+        if !self.users[&id].enhanced {
+            self.tell(id, &self.message("reply.joined", &[&n]));
+            if spectator {
+                self.say(id, "notice.joined_as_spectator");
+            }
+        }
+        if !spectator && self.rooms[&Place::Game(n)].stock_netplay == StockNetplay::Warn
+            && self.games[&n].player_count() > STOCK_PLAYER_LIMIT
+        {
+            for i in self.games[&n].seats.clone() {
+                self.say(i, "notice.stock_players_warning");
+            }
         }
         if self.games[&n].reopen.open() {
             self.resume_open_room(n);
@@ -134,6 +144,12 @@ impl Server {
         }
         if let [b'C', pref @ 0..=1] = data {
             self.users.get_mut(&id).unwrap().cart_pref = Some(*pref != 0);
+            return Ok(());
+        }
+        if let [b'E', mode @ 0..=2, forced @ 0..=1] = data {
+            if self.game(id).is_none() {
+                self.users.get_mut(&id).unwrap().direct_encryption = Some((*mode, *forced == 1));
+            }
             return Ok(());
         }
         let Some(n) = self.game(id) else {

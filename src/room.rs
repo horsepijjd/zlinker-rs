@@ -1,11 +1,13 @@
 // ZSNES TCP is a byte stream. Message lengths depend on the current emulator phase.
 use std::collections::{BTreeMap, VecDeque};
 use crate::messages::Messages;
+use public::config::StockNetplay;
 
 pub mod public;
 pub type Id = usize;
 type Result<T> = std::result::Result<T, &'static str>;
 const MAX_QUEUE: usize = 2 * 1024 * 1024;
+const STOCK_EXTRA_PADS: u8 = 0b11000;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 enum Mode {
@@ -30,8 +32,10 @@ struct Player {
     // that local pad before the server can toggle it to remote.
     joining: Option<StockPadRelease>,
     pads: u8,
+    blocked_stock_pads: u8,
     mode: Mode,
     output: VecDeque<u8>,
+    tcp_data: Option<TcpDataOutput>,
     frames: VecDeque<Vec<u8>>,
     udp_frames: Option<VecDeque<Vec<u8>>>,
     checksum: Option<[u8; 2]>,
@@ -41,6 +45,12 @@ struct Player {
     release_remote: bool,
     request_menu: bool,
     sram: Option<(bool, usize)>,
+}
+
+#[derive(Default)]
+struct TcpDataOutput {
+    consumed: u64,
+    frames: VecDeque<(u64, usize)>,
 }
 
 struct RomLoad {
@@ -56,6 +66,7 @@ pub struct Room {
     version: Option<[u8; 5]>,
     required_version: Option<[u8; 3]>,
     disabled_pads: u8,
+    stock_netplay: StockNetplay,
     back_state_changed: bool,
     player_chat_closed: bool,
     latency: Option<u8>,
@@ -117,6 +128,17 @@ impl Room {
         Ok(())
     }
 
+    fn disabled_pads(&self) -> u8 {
+        match self.stock_netplay {
+            StockNetplay::Block => self.disabled_pads | STOCK_EXTRA_PADS,
+            _ => self.disabled_pads,
+        }
+    }
+
+    fn has_blocked_stock_pads(&self) -> bool {
+        self.players.values().any(|p| p.blocked_stock_pads != 0)
+    }
+
     pub fn reset(&mut self) {
         *self = Self {
             disabled_pads: self.disabled_pads,
@@ -155,6 +177,31 @@ impl Room {
         self.players.get_mut(&id).map(|p| &mut p.output)
     }
 
+    pub fn enable_tcp_data(&mut self, id: Id) {
+        self.player(id).tcp_data = Some(TcpDataOutput::default());
+    }
+
+    pub fn take_tcp_data(&mut self, id: Id) -> Option<(bool, Vec<u8>)> {
+        let player = self.players.get_mut(&id)?;
+        let split = player.tcp_data.as_mut()?;
+        if player.output.is_empty() {
+            return None;
+        }
+        let (frame, len) = if let Some(&(offset, len)) = split.frames.front() {
+            if offset == split.consumed {
+                split.frames.pop_front();
+                (true, len)
+            } else {
+                (false, (offset - split.consumed) as usize)
+            }
+        } else {
+            (false, player.output.len())
+        };
+        let len = len.min(crate::crypto::tcp_data::CONTROL_LIMIT);
+        split.consumed += len as u64;
+        Some((frame, player.output.drain(..len).collect()))
+    }
+
     pub fn enable_udp(&mut self, id: Id) {
         self.player(id).udp_frames = Some(VecDeque::new());
     }
@@ -184,7 +231,12 @@ impl Room {
             out.push_back(data.to_vec());
             Ok(())
         } else {
-            self.send(id, data)
+            let offset = self.players[&id].output.len() as u64;
+            self.send(id, data)?;
+            if let Some(split) = &mut self.player(id).tcp_data {
+                split.frames.push_back((split.consumed + offset, data.len()));
+            }
+            Ok(())
         }
     }
 
@@ -256,7 +308,7 @@ impl Room {
         }
         let used = self.occupied();
         let extended = hello[8] == b'N' || version[3].eq_ignore_ascii_case(&b'n');
-        let unavailable = used | self.disabled_pads;
+        let unavailable = used | self.disabled_pads();
         if unavailable == 31 {
             return Err("all pads occupied or disabled");
         }
@@ -283,10 +335,12 @@ impl Room {
                     previous_remote: 1,
                 }),
                 pads: if joining { 0 } else { 1 << slot },
+                blocked_stock_pads: 0,
                 mode: Mode::Lobby,
                 output: VecDeque::new(),
                 frames: VecDeque::new(),
                 udp_frames: None,
+                tcp_data: None,
                 checksum: None,
                 ready: false,
                 return_ack: false,
@@ -481,7 +535,7 @@ impl Room {
             3..=7 => {
                 let bit = 1 << (cmd - 3);
                 let used = self.occupied();
-                if self.disabled_pads & bit != 0 {
+                if self.disabled_pads() & bit != 0 {
                     if self.players[&id].extended {
                         return self.configure(id, used & !self.players[&id].pads);
                     }
@@ -502,6 +556,13 @@ impl Room {
                     if other != id || self.players[&id].extended {
                         self.configure(other, used & !self.players[&other].pads)?;
                     }
+                }
+                let key = "notice.stock_controllers_warning";
+                if self.stock_netplay == StockNetplay::Warn
+                    && self.players[&id].pads & bit & STOCK_EXTRA_PADS != 0
+                    && !self.messages.text(key).is_empty()
+                {
+                    self.send(id, &self.chat_packet(2, key, &[]))?;
                 }
                 Ok(())
             }
@@ -583,14 +644,12 @@ impl Room {
                 }
                 self.player(id).checksum = Some([msg[2], msg[3]]);
                 if self.players.values().all(|p| p.checksum.is_some()) {
-                    let mismatch = self
-                        .players
-                        .values()
-                        .any(|p| p.checksum != Some([msg[2], msg[3]]));
+                    let refused = self.has_blocked_stock_pads()
+                        || self.players.values().any(|p| p.checksum != Some([msg[2], msg[3]]));
                     for other in self.ids() {
                         let [lo, hi] = self.players[&other].checksum.unwrap();
-                        self.send(other, &[230, lo ^ u8::from(mismatch), hi])?;
-                        if mismatch {
+                        self.send(other, &[230, lo ^ u8::from(refused), hi])?;
+                        if refused {
                             self.player(other).mode = Mode::Returning;
                         }
                     }
@@ -598,6 +657,9 @@ impl Room {
                 Ok(())
             }
             229 => {
+                if self.has_blocked_stock_pads() {
+                    return Err("blocked stock controllers during startup");
+                }
                 if !self.players.values().all(|p| p.checksum.is_some()) {
                     return Err("premature start");
                 }

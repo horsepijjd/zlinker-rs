@@ -92,6 +92,7 @@ fn stock_controller_conflicts_prevent_entry_and_enhanced_joins_assign_a_free_pad
     add(&mut s, 2, false);
     add(&mut s, 3, false);
     cmd(&mut s, 2, "/CREATE STOCK");
+    assert!(drain(&mut s, 2).contains("CREATED #0 STOCK"));
     cmd(&mut s, 3, "/J 0");
     assert!(drain(&mut s, 3).contains("UNCHECK THE OCCUPIED CONTROLLERS"));
     assert_eq!(s.game(3), None);
@@ -102,6 +103,7 @@ fn stock_controller_conflicts_prevent_entry_and_enhanced_joins_assign_a_free_pad
     s.receive(3, &[7]).unwrap(); // and pad 5
     cmd(&mut s, 3, "/J 0");
     assert_eq!(s.game(3), Some(0));
+    assert!(drain(&mut s, 3).contains("JOINED #0"));
     assert!(s
         .game_info(0)
         .iter()
@@ -109,8 +111,103 @@ fn stock_controller_conflicts_prevent_entry_and_enhanced_joins_assign_a_free_pad
     s.receive(0, &[5]).unwrap(); // extra solo pad
     cmd(&mut s, 0, "/CREATE ENHANCED");
     assert_eq!(s.room(0).unwrap().players[&0].pads, 1);
+    let created = drain(&mut s, 0);
+    assert!(created.contains("\x38J\0") && !created.contains("CREATED #"));
     cmd(&mut s, 1, "/J 1");
     assert_eq!(s.room(1).unwrap().players[&1].pads, 2);
+    let joined = drain(&mut s, 1);
+    assert!(joined.contains("\x38J\0") && !joined.contains("JOINED #"));
+}
+
+#[test]
+fn stock_block_caps_active_players_and_requires_clearing_both_late_pads() {
+    let mut s = setup(0);
+    s.config.as_mut().unwrap().stock_netplay = StockNetplay::Block;
+    for id in 0..4 {
+        add(&mut s, id, false);
+    }
+    cmd(&mut s, 0, "/CREATE STOCK");
+    assert_eq!(s.games[&0].settings.max, 3);
+    cmd(&mut s, 0, "/P 5");
+    assert!(drain(&mut s, 0).contains("YOUR VERSION OF ZSNES, EACH ROOM CAN HAVE UP TO 3 PLAYERS"));
+    assert_eq!(s.games[&0].settings.max, 3);
+
+    for (id, pad) in [(1, 3), (2, 5)] {
+        s.receive(id, &[4]).unwrap();
+        s.receive(id, &[pad]).unwrap();
+        cmd(&mut s, id, "/J 0");
+        assert_eq!(s.game(id), Some(0));
+    }
+    s.receive(3, &[4]).unwrap();
+    cmd(&mut s, 3, "/J 0");
+    assert_eq!(s.game(3), None);
+    assert!(drain(&mut s, 3).contains("YOUR VERSION OF ZSNES, EACH ROOM CAN HAVE UP TO 3 PLAYERS"));
+    assert_eq!(s.games[&0].player_count(), 3);
+    assert!(!s.master_report().contains("STOCK"));
+
+    for pad in [6, 7] {
+        s.receive(1, &[pad]).unwrap();
+        assert!(drain(&mut s, 1).contains("UNCHECK CONTROLLERS 4 AND 5"));
+    }
+    assert_eq!(s.room(0).unwrap().occupied(), 0b00111);
+    s.receive(1, &[6]).unwrap();
+    s.receive(0, b"\x0acart.sfc\0").unwrap();
+    assert!(!s.room(0).unwrap().locked);
+    assert!(drain(&mut s, 0).contains("ALL PLAYERS MUST UNCHECK"));
+    s.receive(1, &[7]).unwrap();
+    s.receive(0, b"\x0acart.sfc\0").unwrap();
+    assert!(s.room(0).unwrap().loading.is_some());
+}
+
+#[test]
+fn stock_warn_allows_late_pads_and_five_active_players_with_custom_notices() {
+    let config = std::env::temp_dir().join(format!("zlinker-stock-{}.conf", std::process::id()));
+    let messages = config.with_extension("properties");
+    std::fs::write(&config, "stock_netplay=warn\n").unwrap();
+    std::fs::write(&messages, concat!(
+        "notice.stock_controllers_warning=LOCAL PAD WARNING\n",
+        "notice.stock_players_warning=LOCAL PLAYER WARNING\n",
+    )).unwrap();
+    let mut s = Server::new(None, Some(Config::read(&config).unwrap()), Acl::default());
+    s.set_messages(Messages::read(&messages).unwrap());
+    std::fs::remove_file(config).unwrap();
+    std::fs::remove_file(messages).unwrap();
+
+    for id in 0..5 {
+        add(&mut s, id, false);
+    }
+    cmd(&mut s, 0, "/P 5");
+    assert!(drain(&mut s, 0).contains("LOCAL PLAYER WARNING"));
+    cmd(&mut s, 0, "/CREATE STOCK");
+    for (id, pad) in [(1, 3), (2, 5), (3, 6), (4, 7)] {
+        s.receive(id, &[4]).unwrap();
+        s.receive(id, &[pad]).unwrap();
+        assert_eq!(drain(&mut s, id).contains("LOCAL PAD WARNING"), id >= 3);
+        cmd(&mut s, id, "/J 0");
+        assert_eq!(s.game(id), Some(0));
+        assert_eq!(drain(&mut s, id).contains("LOCAL PLAYER WARNING"), id >= 3);
+        assert_eq!(drain(&mut s, 0).contains("LOCAL PLAYER WARNING"), id >= 3);
+    }
+    assert_eq!(s.games[&0].player_count(), 5);
+    assert_eq!(s.room(0).unwrap().occupied(), 0b11111);
+}
+
+#[test]
+fn stock_block_preserves_five_players_and_overflow_spectators_for_n_clients() {
+    let mut s = setup(0);
+    s.config.as_mut().unwrap().stock_netplay = StockNetplay::Block;
+    for id in 0..6 {
+        add(&mut s, id, true);
+    }
+    cmd(&mut s, 0, "/CREATE ENHANCED");
+    cmd(&mut s, 0, "/SPECTATOR ON");
+    for id in 1..6 {
+        cmd(&mut s, id, "/J 0");
+        assert_eq!(s.game(id), Some(0));
+    }
+    assert_eq!(s.games[&0].player_count(), 5);
+    assert_eq!(s.games[&0].spectators, [5].into());
+    assert_eq!(s.room(0).unwrap().occupied(), 0b11111);
 }
 
 #[test]
@@ -412,6 +509,30 @@ fn direct_room_keeps_two_seats_and_only_admits_one_guest() {
     assert!(s.broker.pairs.is_empty());
 }
 
+#[test]
+fn direct_game_advertises_and_enforces_the_hosts_encryption_policy() {
+    for (mode, name) in [(1, "ALL"), (2, "DATA")] {
+        let mut s = setup(3);
+        for id in 0..3 {
+            s.receive(id, b"\x3a\x02\0C\0").unwrap();
+        }
+        s.receive(0, &[0x3a, 3, 0, b'E', mode, 1]).unwrap();
+        s.receive(2, b"\x3a\x03\0E\0\0").unwrap();
+        cmd(&mut s, 0, "/MODE P2P TCP 27886");
+        s.finish_game(0, "SECURE GAME", None);
+        cmd(&mut s, 1, "/GAMEINFO 0");
+        assert!(drain(&mut s, 1).contains(&format!("CONNECTION P2P TCP 27886 ENCRYPTION {name} FORCED")));
+        cmd(&mut s, 1, "/J 0");
+        assert!(drain(&mut s, 1).contains("DIRECT GAME ENCRYPTION REQUIREMENTS DO NOT MATCH"));
+        assert!(s.broker.pairs.is_empty());
+        cmd(&mut s, 2, "/J 0");
+        let guest = drain(&mut s, 2);
+        let ticket = guest.split("PK TCP ").nth(1).unwrap().split('\0').next().unwrap();
+        assert!(ticket.ends_with(&format!(" {mode}")));
+        assert_eq!(s.broker.pairs[&0].guest, 2);
+    }
+}
+
 fn cmd(s: &mut Server, id: Id, body: &str) {
     let mut msg = vec![if s.playing(id) { 4 } else { 2 }];
     msg.extend(format!("P{id}>{body}\0").bytes());
@@ -626,6 +747,9 @@ fn overflow_spectator_receives_inputs_without_owning_a_controller() {
     cmd(&mut s, 2, "/J 0");
     assert!(s.games[&0].spectators.contains(&2));
     assert_eq!(s.games[&0].player_count(), 2);
+    let joined = drain(&mut s, 2);
+    assert!(joined.contains("\x38J\0") && !joined.contains("YOU ARE SPECTATING"));
+    cmd(&mut s, 2, "/S");
     assert!(drain(&mut s, 2).contains("YOU ARE SPECTATING"));
     s.receive(2, &[5]).unwrap();
     assert_eq!(s.room(2).unwrap().players[&2].pads, 0);

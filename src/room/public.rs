@@ -14,6 +14,8 @@ mod reopen;
 mod tests;
 use config::{now, Acl, Config, GameMode, Restriction, RoomSettings, StartMode};
 
+const STOCK_PLAYER_LIMIT: usize = 3;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Place {
     Solo(Id),
@@ -47,6 +49,7 @@ struct User {
     pending_leave: bool,
     has_played: bool,
     game_mode: GameMode,
+    direct_encryption: Option<(u8, bool)>,
     room_defaults: RoomSettings,
     admission: Option<(u32, Id, String, Instant)>,
     cart_pref: Option<bool>,
@@ -62,6 +65,7 @@ struct Game {
     rom: Option<Vec<u8>>,
     settings: RoomSettings,
     direct: Option<(bool, u16)>,
+    direct_encryption: Option<(u8, bool)>,
     direct_handoff: bool,
     started_once: bool,
     reopen: reopen::Reopen,
@@ -93,6 +97,7 @@ pub struct Server {
     next_game: u32,
     pub closing: BTreeSet<Id>,
     pub reasons: BTreeMap<Id, String>,
+    pub connection_encryption: BTreeMap<Id, String>,
 }
 impl Default for Server {
     fn default() -> Self {
@@ -159,6 +164,7 @@ impl Server {
             next_game: 0,
             closing: BTreeSet::new(),
             reasons: BTreeMap::new(),
+            connection_encryption: BTreeMap::new(),
         }
     }
     pub fn set_messages(&mut self, messages: Messages) {
@@ -264,6 +270,35 @@ impl Server {
     pub fn output(&mut self, id: Id) -> Option<&mut VecDeque<u8>> {
         self.room_mut(id)?.output(id)
     }
+    pub fn take_tcp_data(&mut self, id: Id) -> Option<(bool, Vec<u8>)> {
+        self.room_mut(id)?.take_tcp_data(id)
+    }
+    pub fn receive_tcp_data_control(&mut self, id: Id, data: &[u8]) -> Result<usize> {
+        if self.playing(id) && data[0] & !0x8a == 0 {
+            return Err("controller frame on TCP Data control channel");
+        }
+        let joined = self.contains(id);
+        let consumed = self.receive(id, data)?;
+        if !joined && self.contains(id) {
+            self.room_mut(id).unwrap().enable_tcp_data(id);
+        }
+        Ok(consumed)
+    }
+    pub fn receive_tcp_data_frame(&mut self, id: Id, data: &[u8]) -> Result<()> {
+        let room = self.room(id).ok_or("TCP Data frame before netplay hello")?;
+        let player = room.players.get(&id).ok_or("TCP Data frame before netplay hello")?;
+        if data[0] & !0x8a != 0 {
+            return Err("invalid TCP Data frame flags");
+        }
+        if player.mode == Mode::Returning {
+            return Ok(());
+        }
+        if player.mode != Mode::Playing || room.message_len(id, data)? != data.len() {
+            return Err("invalid TCP Data controller frame");
+        }
+        self.receive(id, data)?;
+        Ok(())
+    }
     pub fn enable_udp(&mut self, id: Id) {
         if let Some(r) = self.room_mut(id) {
             r.enable_udp(id)
@@ -305,6 +340,9 @@ impl Server {
         let mut r = Room::new(self.private.legacy_sram, self.private.messages.clone());
         r.required_version = self.private.required_version;
         r.disabled_pads = self.private.disabled_pads;
+        if data[6] == b' ' {
+            r.stock_netplay = cfg.stock_netplay;
+        }
         r.receive(id, &data[..9])?;
         let uid = allocate(&mut self.next_user, cfg.user_ids, |n| {
             self.users.values().any(|u| u.uid == n)
@@ -343,6 +381,7 @@ impl Server {
                 pending_leave: false,
                 has_played: false,
                 game_mode: cfg.default_mode,
+                direct_encryption: None,
                 room_defaults: cfg.room_defaults.clone(),
                 admission: None,
                 cart_pref: None,
@@ -768,7 +807,7 @@ impl Server {
     fn needs_spectator(&self, n: u32) -> bool {
         let game = &self.games[&n];
         let room = &self.rooms[&Place::Game(n)];
-        game.player_count() >= game.settings.max || room.occupied() | room.disabled_pads == 31
+        game.player_count() >= game.settings.max || room.occupied() | room.disabled_pads() == 31
     }
     fn allows(&self, id: Id, g: u32) -> bool {
         let u = &self.users[&id];
@@ -779,7 +818,7 @@ impl Server {
             && (!spectator || u.enhanced)
             && (!game.reopen.open() || u.reopen_capable)
             && (self.room(id).unwrap().players[&id].extended
-                || (self.room(id).unwrap().players[&id].pads & (r.occupied() | r.disabled_pads))
+                || (self.room(id).unwrap().players[&id].pads & (r.occupied() | r.disabled_pads()))
                     == 0)
             && (game.direct.is_none() || u.cart_pref.is_some())
             && self.has_open_seat(g)
@@ -962,7 +1001,7 @@ impl Server {
             self.say(id, "notice.create_from_the_lobby_with_a_name_1_64_characters");
             return;
         }
-        if self.private.disabled_pads == 31 {
+        if self.room(id).unwrap().disabled_pads() == 31 {
             self.say(id, "notice.no_controllers_available");
             return;
         }
@@ -999,6 +1038,9 @@ impl Server {
             settings.max = 2;
             settings.con = if udp { "UDP" } else { "TCP" }.into();
         }
+        if self.room(id).unwrap().stock_netplay == StockNetplay::Block {
+            settings.max = settings.max.min(STOCK_PLAYER_LIMIT);
+        }
         if cfg.no_states { settings.states = "NONE".into(); }
         if !self.users[&id].enhanced { settings.same_delay = true; }
         let Some(n) = allocate(&mut self.next_game, cfg.game_ids, |n| {
@@ -1011,7 +1053,7 @@ impl Server {
             return;
         };
         let mut r = self.rooms.remove(&Place::Solo(id)).unwrap();
-        let first_pad = 1 << ((!r.disabled_pads & 31).trailing_zeros());
+        let first_pad = 1 << ((!r.disabled_pads() & 31).trailing_zeros());
         if r.players[&id].extended && r.players[&id].pads != first_pad {
             r.player(id).pads = first_pad;
             if r.configure(id, 0).is_err() {
@@ -1030,6 +1072,7 @@ impl Server {
                 rom,
                 settings,
                 direct,
+                direct_encryption: self.users[&id].direct_encryption,
                 direct_handoff: false,
                 started_once: false,
                 reopen: Default::default(),
@@ -1047,7 +1090,9 @@ impl Server {
         if !self.games[&n].settings.same_delay || self.users[&id].delay_chosen { self.set_delays(n); }
         self.view(id, "J");
         logging::event(Level::Info, format_args!("peer {id} created room #{n} {name}"));
-        self.tell(id, &self.message("reply.created", &[&n, &name]));
+        if !self.users[&id].enhanced {
+            self.tell(id, &self.message("reply.created", &[&n, &name]));
+        }
     }
     fn frame_rate(&mut self, n: u32) {
         let Some(g) = self.games.get(&n) else { return };
@@ -1078,6 +1123,7 @@ impl Server {
         let spectator = matches!(to, Place::Game(n) if self.needs_spectator(n));
         let from = self.users[&id].place;
         let mut src = self.rooms.remove(&from).unwrap();
+        let stock_netplay = src.stock_netplay;
         let old = src.occupied();
         let back = src.back_state_changed;
         let old_delay = src.latency;
@@ -1125,6 +1171,7 @@ impl Server {
             .entry(to)
             .or_insert_with(|| Room::new(self.private.legacy_sram, self.private.messages.clone()));
         r.disabled_pads = self.private.disabled_pads;
+        r.stock_netplay = stock_netplay;
         let used = r.occupied();
         if p.mode == Mode::Playing {
             r.back_state_changed = back;
@@ -1137,7 +1184,7 @@ impl Server {
         } else if p.extended && matches!(to, Place::Game(_)) {
             p.pads = 1
                 << (0..5)
-                    .find(|&n| (used | r.disabled_pads) & (1 << n) == 0)
+                    .find(|&n| (used | r.disabled_pads()) & (1 << n) == 0)
                     .unwrap_or(0);
         }
         p.spectator = spectator;
@@ -1298,7 +1345,12 @@ impl Game {
 
     fn connection(&self) -> String {
         match self.direct {
-            Some((udp, port)) => format!("P2P {} {port}", if udp { "UDP" } else { "TCP" }),
+            Some((udp, port)) => {
+                let (encryption, forced) = self.direct_encryption.unwrap_or_default();
+                let transport = if udp { "UDP" } else { "TCP" };
+                let mode = match encryption { 1 => "ALL", 2 => "DATA", _ => "OFF" };
+                format!("P2P {transport} {port} ENCRYPTION {mode}{}", if forced { " FORCED" } else { "" })
+            }
             None if self.chat => "CHAT".into(),
             None => self.settings.con.clone(),
         }

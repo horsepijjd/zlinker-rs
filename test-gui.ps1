@@ -104,7 +104,7 @@ try {
         Wait-Until { @((LobbyControl 'LobbyChat').Items | Where-Object { $_ -like '*ID 0*127.0.0.1*' }).Count -gt 0 } 'Operator lacks admin access'
         Operator '/J 0'
         Operator '/STATE OFF'
-        Operator '/GAMEINFO'
+        Operator '/GAMEINFO 1 A'
         Wait-Until { @((LobbyControl 'LobbyChat').Items | Where-Object { $_ -like '*STATES OFF*' }).Count -gt 0 } 'Operator room controls failed'
         Save-Screenshot $panel 'zlinker-public-room-controls'
         Operator '/STOPGAME 0'

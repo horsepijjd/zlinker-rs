@@ -1,3 +1,7 @@
+mod acme;
+mod crypto;
+mod http;
+mod json;
 mod logging;
 mod master;
 mod matterbridge;
@@ -10,16 +14,22 @@ use room::public::{
     Server,
 };
 use room::Id;
+use crypto::{tcp_data, Mode};
 use logging::Level;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, BufRead, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 struct Client {
-    socket: TcpStream,
+    socket: crypto::Stream,
+    address: SocketAddr,
     input: Vec<u8>,
+    protocol_known: bool,
+    split: Option<tcp_data::Split>,
     connected: Instant,
     last_read: Instant,
 }
@@ -31,7 +41,33 @@ impl Client {
         id: Id,
         monitor: bool,
         directory: Option<&master::Publisher>,
+        tls: Option<&Arc<rustls::ServerConfig>>,
+        settings: &crypto::Settings,
     ) -> io::Result<()> {
+        if let Err(error) = self.socket.negotiate(tls, settings.allow_plain(), directory.is_some()) {
+            if error.kind() == ErrorKind::WouldBlock && self.connected.elapsed() < Duration::from_secs(10) {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        match self.socket.flush() {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+            result => result?,
+        }
+        if let Some(split) = &mut self.split {
+            if !split.ready(&mut self.socket)? {
+                return Ok(());
+            }
+            if split.read(&mut self.socket, room, id, &mut self.input)? {
+                self.last_read = Instant::now();
+            }
+            if !room.contains(id) && self.connected.elapsed() > Duration::from_secs(10)
+                || room.private_mode() && self.last_read.elapsed() >= Duration::from_secs(900)
+            {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            return split.write(&mut self.socket, room, id);
+        }
         let mut buf = [0; 8192];
         match self.socket.read(&mut buf) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
@@ -47,6 +83,39 @@ impl Client {
         }
         if room.private_mode() && self.last_read.elapsed() >= Duration::from_secs(900) {
             return Err(ErrorKind::TimedOut.into());
+        }
+        if !self.protocol_known {
+            if let Some(&first) = self.input.first() {
+                let encrypted = self.socket.encrypted();
+                let data = encrypted && first == tcp_data::REQUEST[0];
+                if data {
+                    if !settings.allow_protected(Mode::Data)
+                        || !tcp_data::REQUEST.starts_with(&self.input)
+                    {
+                        return Err(io::Error::new(ErrorKind::PermissionDenied, "TCP Data mode is unavailable"));
+                    }
+                    if self.input.len() < tcp_data::REQUEST.len() {
+                        if self.connected.elapsed() >= Duration::from_secs(10) {
+                            return Err(ErrorKind::TimedOut.into());
+                        }
+                        return Ok(());
+                    }
+                    self.split = Some(tcp_data::Split::new()?);
+                    self.input.clear();
+                } else if encrypted && first != b'Z' && !settings.allow_protected(Mode::All) {
+                    return Err(io::Error::new(ErrorKind::PermissionDenied, "TCP Data mode is required"));
+                }
+                self.protocol_known = true;
+                if settings.user_info {
+                    let mode = if data { Mode::Data } else { Mode::All };
+                    if let Some(details) = self.socket.description(mode) {
+                        room.connection_encryption.insert(id, details);
+                    }
+                }
+                if data {
+                    return Ok(());
+                }
+            }
         }
         if !room.contains(id) && self.input.first() == Some(&b'Z') {
             if self.input.len() >= 37 {
@@ -82,6 +151,50 @@ impl Client {
     }
 }
 
+fn admit_tcp(
+    mut socket: TcpStream,
+    address: SocketAddr,
+    clients: &mut BTreeMap<Id, Client>,
+    room: &mut Server,
+    peers: usize,
+    next_id: &mut Id,
+    encrypted: bool,
+    allow_plain: bool,
+) -> io::Result<()> {
+    let full = clients.len() + peers >= room.limit();
+    if full || !room.connect(*next_id, address, false) {
+        if allow_plain {
+            let reason = if full { "notice.server_full" } else { "notice.banned_from_server" };
+            let _ = socket.write_all(&reason_packet(&room.message(reason, &[])));
+        }
+        return Ok(());
+    }
+    socket.set_nodelay(true)?;
+    logging::event(Level::Info, format_args!("peer {next_id} connected from {address} (TCP)"));
+    let connected = Instant::now();
+    let socket = if encrypted { crypto::Stream::Pending(socket) } else { crypto::Stream::Plain(socket) };
+    clients.insert(*next_id, Client {
+        socket, address, input: Vec::new(), protocol_known: false, split: None, connected, last_read: connected,
+    });
+    *next_id += 1;
+    Ok(())
+}
+
+fn attach_gameplay(mut socket: TcpStream, address: SocketAddr, clients: &mut BTreeMap<Id, Client>) {
+    let mut binding = [0; tcp_data::BINDING_LEN];
+    if socket.read_exact(&mut binding).is_err() || !binding.starts_with(tcp_data::MARKER) {
+        return;
+    }
+    let token = &binding[tcp_data::MARKER.len()..];
+    if let Some(split) = clients.values_mut().find_map(|client| {
+        client.split.as_mut().filter(|split| split.matches(client.address.ip(), address.ip(), token))
+    }) {
+        if socket.set_nodelay(true).is_ok() {
+            split.gameplay = Some(socket);
+        }
+    }
+}
+
 fn reason_packet(reason: &str) -> Vec<u8> {
     let mut packet = vec![b'!'];
     packet.extend(reason.bytes().take(46));
@@ -89,10 +202,18 @@ fn reason_packet(reason: &str) -> Vec<u8> {
     packet
 }
 fn consume(room: &mut Server, id: Id, input: &mut Vec<u8>) -> io::Result<()> {
+    consume_with(room, id, input, Server::receive)
+}
+
+fn consume_with(
+    room: &mut Server,
+    id: Id,
+    input: &mut Vec<u8>,
+    receive: fn(&mut Server, Id, &[u8]) -> Result<usize, &'static str>,
+) -> io::Result<()> {
     let mut consumed = 0;
     while consumed < input.len() {
-        let n = room
-            .receive(id, &input[consumed..])
+        let n = receive(room, id, &input[consumed..])
             .map_err(|e| io::Error::new(ErrorKind::InvalidData, e))?;
         if n == 0 {
             break;
@@ -135,6 +256,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config_path = None;
     let mut messages_path = None;
     let mut logging_path = None;
+    let mut crypto_path = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--public" => public = true,
@@ -147,6 +269,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--messages" => messages_path = Some(std::path::PathBuf::from(args.next().ok_or("missing message file")?)),
             "--log-config" => logging_path = Some(std::path::PathBuf::from(args.next().ok_or("missing logging config")?)),
+            "--crypto-config" => crypto_path = Some(std::path::PathBuf::from(args.next().ok_or("missing encryption config")?)),
             "--monitor" => monitor = true,
             "--control" => control = true,
             "--bind" => bind = Some(args.next().ok_or("missing address:port")?),
@@ -158,7 +281,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 legacy_sram = Some(n);
             }
             "-h" | "--help" => {
-                println!("{} [--bind ADDRESS:PORT] [--sram-bytes SIZE] [--monitor] [--control] [--public | --private] [--config FILE] [--messages FILE] [--log-config FILE]", env!("CARGO_BIN_NAME"));
+                println!("{} [--bind ADDRESS:PORT] [--sram-bytes SIZE] [--monitor] [--control] [--public | --private] [--config FILE] [--messages FILE] [--log-config FILE] [--crypto-config FILE]", env!("CARGO_BIN_NAME"));
                 return Ok(());
             }
             _ => return Err(format!("unexpected argument {arg}").into()),
@@ -169,11 +292,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         "127.0.0.1:7845"
     });
+    let mut crypto = crypto_path.as_deref().map(crypto::Settings::read).transpose()?.unwrap_or_default();
     let (listener, socket) = bind_sockets(bind)?;
     listener.set_nonblocking(true)?;
     socket.set_nonblocking(true)?;
     let port = socket.local_addr()?.port();
     let mut peers = BTreeMap::<SocketAddr, udp::Peer>::new();
+    let mut dtls_peers = BTreeMap::<SocketAddr, RefCell<crypto::dtls::Session>>::new();
     let mut config = if public {
         Some(if let Some(path) = &config_path {
             Config::read(path)?
@@ -189,6 +314,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let _log_worker = logging::start(log_settings, control)?;
     let address = listener.local_addr()?;
+    let mut encryption = crypto.start(address.ip())?;
+    let mut certificate_check = Instant::now();
     println!("ZLinker listening on {address} (TCP and UDP)");
     logging::event(Level::Info, format_args!("ZLinker listening on {address} (TCP and UDP)"));
     let mut acl = Acl::default();
@@ -204,7 +331,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut directory = config
         .as_ref()
-        .and_then(|cfg| master::Publisher::start(cfg, port));
+        .and_then(|cfg| master::Publisher::start(cfg, port, encryption.is_some()));
     let messages = messages_path.as_ref().or_else(|| config.as_ref().and_then(|cfg| cfg.messages.as_ref()));
     let messages = messages.map(|path| messages::Messages::read(path)).transpose()?;
     let bridge = config.as_ref().map(|cfg| matterbridge::Bridge::start(&cfg.matterbridge))
@@ -217,6 +344,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     room.enable_operator(control && !room.private_mode());
     let mut last_tick = Instant::now();
     let mut clients = BTreeMap::<Id, Client>::new();
+    let mut pending_tcp = Vec::<(TcpStream, SocketAddr, Instant)>::new();
     let mut next_id = 0;
     let mut buf = vec![0; usize::from(u16::MAX)];
     let (sender, commands) = std::sync::mpsc::channel();
@@ -231,6 +359,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     loop {
+        if encryption.is_some() && certificate_check.elapsed() >= Duration::from_secs(15) {
+            certificate_check = Instant::now();
+            match crypto.load(encryption.as_ref()) {
+                Ok(Some(identity)) => {
+                    encryption = Some(identity);
+                    logging::event(Level::Info, format_args!("Reloaded netplay certificates"));
+                }
+                Ok(None) => (),
+                Err(error) => logging::event(Level::Warn, format_args!("Could not reload netplay certificate: {error}")),
+            }
+        }
+        let tls = encryption.as_ref().map(|identity| &identity.tls);
+        let dtls = encryption.as_ref().map(|identity| &identity.dtls);
         for line in commands.try_iter() {
             if line == "roster" {
                 room.roster();
@@ -259,8 +400,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(())
                 }
                 _ if line == "stop" => {
-                    for peer in peers.values() {
-                        peer.close(&socket);
+                    for (addr, peer) in &peers {
+                        peer.close(datagram(&socket, dtls_peers.get(addr)));
                     }
                     logging::event(Level::Info, format_args!("server stopped by operator"));
                     return Ok(());
@@ -280,39 +421,54 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         match listener.accept() {
-            Ok((socket, addr))
-                if clients.len() + peers.len() < room.limit()
-                    && room.connect(next_id, addr, false) =>
-            {
+            Ok((socket, addr)) => {
                 socket.set_nonblocking(true)?;
-                socket.set_nodelay(true)?;
-                logging::event(Level::Info, format_args!("peer {next_id} connected from {addr} (TCP)"));
-                clients.insert(
-                    next_id,
-                    Client {
-                        socket,
-                        input: Vec::new(),
-                        connected: Instant::now(),
-                        last_read: Instant::now(),
-                    },
-                );
-                next_id += 1;
-            }
-            Ok((mut socket, _)) => {
-                let reason = if clients.len() + peers.len() >= room.limit() {
-                    "notice.server_full"
+                if crypto.allow_protected(Mode::Data) {
+                    if pending_tcp.len() < room.limit().min(64) {
+                        pending_tcp.push((socket, addr, Instant::now()));
+                    }
                 } else {
-                    "notice.banned_from_server"
-                };
-                let _ = socket.set_nonblocking(true);
-                let _ = socket.write_all(&reason_packet(&room.message(reason, &[])));
+                    admit_tcp(socket, addr, &mut clients, &mut room, peers.len(), &mut next_id, encryption.is_some(), crypto.allow_plain())?;
+                }
             }
             Err(e) if e.kind() == ErrorKind::WouldBlock => (),
             Err(e) => return Err(e.into()),
         }
+        let mut index = 0;
+        while index < pending_tcp.len() {
+            let (socket, _, accepted) = &pending_tcp[index];
+            let mut binding = [0; tcp_data::BINDING_LEN];
+            let gameplay = match socket.peek(&mut binding) {
+                Ok(0) => { pending_tcp.swap_remove(index); continue; }
+                Ok(n) if binding[0] == tcp_data::MARKER[0] => {
+                    if n < binding.len() && accepted.elapsed() < Duration::from_secs(5) {
+                        index += 1;
+                        continue;
+                    }
+                    if n < binding.len() {
+                        pending_tcp.swap_remove(index);
+                        continue;
+                    }
+                    true
+                }
+                Ok(_) => false,
+                Err(error) if error.kind() == ErrorKind::WouldBlock && accepted.elapsed() < Duration::from_secs(5) => {
+                    index += 1;
+                    continue;
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => false,
+                Err(_) => { pending_tcp.swap_remove(index); continue; }
+            };
+            let (socket, addr, _) = pending_tcp.swap_remove(index);
+            if gameplay {
+                attach_gameplay(socket, addr, &mut clients);
+            } else {
+                admit_tcp(socket, addr, &mut clients, &mut room, peers.len(), &mut next_id, encryption.is_some(), crypto.allow_plain())?;
+            }
+        }
         let mut closed = Vec::new();
         for (&id, client) in &mut clients {
-            if let Err(e) = client.poll(&mut room, id, monitor, directory.as_ref()) {
+            if let Err(e) = client.poll(&mut room, id, monitor, directory.as_ref(), tls, &crypto) {
                 logging::event(if e.kind() == ErrorKind::InvalidData { Level::Warn } else { Level::Info }, format_args!("peer {id}: {e}"));
                 if !room.private_mode() && !room.contains(id) && e.kind() == ErrorKind::InvalidData
                 {
@@ -334,12 +490,72 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if n > 2080 {
                 continue;
             } // Largest native Windows UDP receive buffer.
+            if crypto::dtls::Session::initial(&buf[..n])
+                && !dtls_peers.contains_key(&addr) && !peers.contains_key(&addr)
+                && dtls_peers.len() + clients.len() < room.limit()
+            {
+                if let Some(context) = dtls {
+                    match crypto::dtls::Session::new(context, &socket, addr) {
+                        Ok(session) => { dtls_peers.insert(addr, RefCell::new(session)); }
+                        Err(error) => logging::event(Level::Warn, format_args!("DTLS peer {addr}: {error}")),
+                    }
+                }
+            }
+            let decrypted;
+            let data = if let Some(session) = dtls_peers.get(&addr) {
+                if udp::is_gameplay_datagram(&buf[..n]) {
+                    if session.borrow().gameplay_plain {
+                        if let Some(peer) = peers.get_mut(&addr).filter(|peer| room.playing(peer.id)) {
+                            if let Err(error) = peer.packet(datagram(&socket, Some(session)), &buf[..n], &mut room) {
+                                logging::event(Level::Info, format_args!("DTLS peer {addr}: {error}"));
+                                closed.push(peer.id);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let result = session.borrow_mut().read(Some(&buf[..n]));
+                match result {
+                    Ok(Some(packet)) if packet == crypto::dtls::DATA_REQUEST => {
+                        if peers.contains_key(&addr) || !crypto.allow_protected(crypto::Mode::Data) {
+                            continue;
+                        }
+                        let mut session = session.borrow_mut();
+                        session.gameplay_plain = true;
+                        let _ = session.write(crypto::dtls::DATA_REQUEST);
+                        continue;
+                    }
+                    Ok(Some(packet)) => {
+                        let mode = if session.borrow().gameplay_plain { crypto::Mode::Data } else { crypto::Mode::All };
+                        if !crypto.allow_protected(mode) {
+                            continue;
+                        }
+                        decrypted = packet;
+                        decrypted.as_slice()
+                    }
+                    Ok(None) => continue,
+                    Err(error) => {
+                        if let Some(peer) = peers.get(&addr) {
+                            closed.push(peer.id);
+                        } else {
+                            dtls_peers.remove(&addr);
+                        }
+                        logging::event(Level::Info, format_args!("DTLS peer {addr}: {error}"));
+                        continue;
+                    }
+                }
+            } else if crypto.allow_plain() {
+                &buf[..n]
+            } else {
+                continue;
+            };
+            let link = datagram(&socket, dtls_peers.get(&addr));
             if !peers.contains_key(&addr) {
-                if let Some(peer) = udp::Peer::connect(next_id, addr, port, &buf[..n]) {
+                if let Some(peer) = udp::Peer::connect(next_id, addr, port, data) {
                     let full = peers.len() + clients.len() >= room.limit();
                     if full || !room.connect(next_id, addr, true) {
                         peer.close_reason(
-                            &socket,
+                            link,
                             &room.message(if full {
                                 "notice.server_full"
                             } else {
@@ -350,6 +566,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     logging::event(Level::Info, format_args!("peer {next_id} connected from {addr} (UDP)"));
                     peers.insert(addr, peer);
+                    if crypto.user_info {
+                        let details = dtls_peers.get(&addr)
+                            .map_or_else(|| "OFF".into(), |s| s.borrow().description());
+                        room.connection_encryption.insert(next_id, details);
+                    }
                     next_id += 1;
                 }
             }
@@ -358,28 +579,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if monitor {
                     logging::traffic(format_args!("traffic UDP {} received {n} bytes", p.id));
                 }
-                if let Err(e) = p.packet(&socket, &buf[..n], &mut room) {
+                if let Err(e) = p.packet(link, data, &mut room) {
                     if !room.private_mode()
                         && !room.contains(p.id)
                         && e.kind() == ErrorKind::InvalidData
                     {
-                        p.close_reason(&socket, &room.rejection(&e.to_string()));
+                        p.close_reason(link, &room.rejection(&e.to_string()));
                     } else {
-                        p.close(&socket);
+                        p.close(link);
                     }
                     logging::event(if e.kind() == ErrorKind::InvalidData { Level::Warn } else { Level::Info }, format_args!("peer {}: {e}", p.id));
                     closed.push(p.id);
                     peers.remove(&addr);
+                    dtls_peers.remove(&addr);
                 }
             }
         }
-        peers.retain(|_, p| {
+        peers.retain(|addr, p| {
             p.monitor = monitor;
-            match p.poll(&socket, &mut room) {
+            match p.poll(datagram(&socket, dtls_peers.get(addr)), &mut room) {
                 Ok(()) => true,
                 Err(e) => {
                     logging::event(Level::Info, format_args!("peer {}: {e}", p.id));
                     closed.push(p.id);
+                    dtls_peers.remove(addr);
                     false
                 }
             }
@@ -398,23 +621,41 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let reason = room.reasons.remove(&id);
             if let Some(mut client) = clients.remove(&id) {
                 if let Some(msg) = &reason {
-                    let _ = client.socket.write_all(&reason_packet(msg));
+                    let packet = reason_packet(msg);
+                    if client.split.is_some() {
+                        let mut record = vec![0, packet.len() as u8, 0];
+                        record.extend(packet);
+                        let _ = client.socket.write_all(&record);
+                    } else {
+                        let _ = client.socket.write_all(&packet);
+                    }
                 }
             }
-            peers.retain(|_, p| {
+            peers.retain(|addr, p| {
                 if p.id == id {
+                    let link = datagram(&socket, dtls_peers.get(addr));
                     if let Some(msg) = &reason {
-                        p.close_reason(&socket, msg);
+                        p.close_reason(link, msg);
                     } else {
-                        p.close(&socket);
+                        p.close(link);
                     }
+                    dtls_peers.remove(addr);
                     false
                 } else {
                     true
                 }
             });
             room.disconnect(id);
+            room.connection_encryption.remove(&id);
         }
+        dtls_peers.retain(|addr, session| peers.contains_key(addr) || session.get_mut().pending());
         std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn datagram<'a>(socket: &'a UdpSocket, dtls: Option<&'a RefCell<crypto::dtls::Session>>) -> &'a dyn udp::Datagram {
+    match dtls {
+        Some(session) => session,
+        None => socket,
     }
 }

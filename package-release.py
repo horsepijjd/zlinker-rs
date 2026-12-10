@@ -23,6 +23,10 @@ def copy_notices(metadata, package, folder):
     licenses = folder / "third-party"
     with summary.open("w", encoding="utf-8") as index:
         index.write("Cargo dependencies for this build target\n\n")
+        index.write("wolfSSL: GPL-3.0-or-later (vendored submodule)\n")
+        wolfssl = licenses / "wolfssl"
+        wolfssl.mkdir(parents=True)
+        shutil.copy2(ROOT / "third_party" / "wolfssl" / "COPYING", wolfssl / "COPYING")
         for dep in sorted(metadata["packages"], key=lambda p: (p["name"], p["version"])):
             if dep["id"] not in resolved or dep["id"] == package["id"]:
                 continue

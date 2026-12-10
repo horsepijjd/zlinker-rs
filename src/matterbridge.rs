@@ -1,11 +1,13 @@
+use crate::http::{read_response, TimedSocket};
 use crate::logging::{self, Level};
-use std::io::{Read, Write};
-use std::net::SocketAddr;
-use std::process::{Command, Stdio};
+use std::io::{BufReader, BufWriter, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(750);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_RESPONSE: usize = 512 * 1024;
 
 #[derive(Default)]
@@ -104,7 +106,7 @@ impl Bridge {
                             }
                         }
                         None if !was_unreachable => {
-                            logging::event(Level::Warn, format_args!("Matterbridge receive failed. Check the endpoint, token and curl."));
+                            logging::event(Level::Warn, format_args!("Matterbridge receive failed. Check the endpoint and token."));
                             was_unreachable = true;
                         }
                         None => {}
@@ -133,60 +135,32 @@ impl Bridge {
 }
 
 fn request(endpoint: SocketAddr, token: &str, path: &str, body: Option<&str>) -> Option<String> {
-    // Pass the token and chat text over stdin so they stay out of the process arguments.
-    let mut config = String::new();
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let socket = TcpStream::connect_timeout(&endpoint, CONNECT_TIMEOUT).ok()?;
+    let mut stream = BufWriter::new(TimedSocket::new(socket, deadline));
+    let method = if body.is_some() { "POST" } else { "GET" };
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {endpoint}\r\nConnection: close\r\n"
+    )
+    .ok()?;
     if !token.is_empty() {
-        config.push_str(&format!(
-            "header = {}\n",
-            quoted(&format!("Authorization: Bearer {token}"))
-        ));
+        write!(stream, "Authorization: Bearer {token}\r\n").ok()?;
     }
     if let Some(body) = body {
-        config.push_str("header = \"Content-Type: application/json\"\n");
-        config.push_str(&format!("data-raw = {}\n", quoted(body)));
-    }
-    let mut child = Command::new("curl")
-        .args([
-            "--disable",
-            "--silent",
-            "--fail",
-            "--noproxy",
-            "*",
-            "--globoff",
-            "--connect-timeout",
-            "2",
-            "--max-time",
-            "3",
-            "--max-filesize",
-            "524288",
-            "--url",
-            &format!("http://{endpoint}{path}"),
-            "--config",
-            "-",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        write!(
+            stream,
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
         .ok()?;
-    let written = child.stdin.take().unwrap().write_all(config.as_bytes());
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .unwrap()
-        .take((MAX_RESPONSE + 1) as u64)
-        .read_to_end(&mut bytes);
-    if written.is_ok()
-        && read.is_ok()
-        && child.wait().ok()?.success()
-        && bytes.len() <= MAX_RESPONSE
-    {
-        String::from_utf8(bytes).ok()
     } else {
-        let _ = child.wait();
-        None
+        stream.write_all(b"\r\n").ok()?;
     }
+    let stream = stream.into_inner().ok()?;
+    let response = read_response(&mut BufReader::new(stream), false, MAX_RESPONSE, &[]).ok()?;
+    (200..300).contains(&response.status).then_some(())?;
+    String::from_utf8(response.body).ok()
 }
 
 fn quoted(value: &str) -> String {
@@ -346,6 +320,50 @@ fn parse_messages(body: &str) -> Option<Vec<Message>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    #[test]
+    fn exchanges_chat_with_the_http_api() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let body = r#"{"text":"café"}"#;
+        let fake_api = std::thread::spawn(move || {
+            let exchanges = [
+                (
+                    format!("GET /api/messages HTTP/1.1\r\nHost: {endpoint}\r\nConnection: close\r\nAuthorization: Bearer test-token\r\n\r\n"),
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n[\r\n1\r\n]\r\n0\r\n\r\n".as_slice(),
+                ),
+                (
+                    format!("POST /api/message HTTP/1.1\r\nHost: {endpoint}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()),
+                    b"HTTP/1.1 204 No Content\r\n\r\n".as_slice(),
+                ),
+                (
+                    format!("GET /api/messages HTTP/1.1\r\nHost: {endpoint}\r\nConnection: close\r\nAuthorization: Bearer bad-token\r\n\r\n"),
+                    b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n[]".as_slice(),
+                ),
+            ];
+            for (expected, response) in exchanges {
+                let (mut peer, _) = listener.accept().unwrap();
+                peer.set_read_timeout(Some(REQUEST_TIMEOUT)).unwrap();
+                let mut received = vec![0; expected.len()];
+                peer.read_exact(&mut received).unwrap();
+                assert_eq!(received, expected.as_bytes());
+                peer.write_all(response).unwrap();
+            }
+        });
+
+        assert_eq!(
+            request(endpoint, "test-token", "/api/messages", None).as_deref(),
+            Some("[]")
+        );
+        assert_eq!(
+            request(endpoint, "", "/api/message", Some(body)).as_deref(),
+            Some("")
+        );
+        assert!(request(endpoint, "bad-token", "/api/messages", None).is_none());
+        fake_api.join().unwrap();
+    }
 
     #[test]
     fn decodes_chat_json_with_nested_metadata_and_escaped_unicode() {

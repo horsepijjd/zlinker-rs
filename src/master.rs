@@ -1,5 +1,5 @@
 mod http;
-mod tls;
+pub(crate) mod tls;
 
 use crate::logging::{self, Level};
 use crate::room::public::{config::Config, Server};
@@ -16,12 +16,13 @@ pub struct Publisher {
     previous: Option<(String, usize)>,
 }
 impl Publisher {
-    pub fn start(cfg: &Config, port: u16) -> Option<Self> {
+    pub fn start(cfg: &Config, port: u16, encrypted: bool) -> Option<Self> {
         if !cfg.master_enabled {
             return None;
         }
         let endpoint = cfg.master_url.clone()?;
         let ca_file = cfg.master_ca_file.clone();
+        let tls_name = encrypted.then(|| cfg.master_hostname.as_deref().unwrap_or("-").to_owned());
         let proof = if cfg.master_token.is_none() {
             let bytes = random_bytes()
                 .map_err(|e| {
@@ -42,7 +43,13 @@ impl Publisher {
         std::thread::spawn(move || {
             for (report, games) in queue {
                 let body = format!("{token}\n{}\n", report.trim_end_matches('\n'));
-                let result = endpoint.post(ca_file.as_deref(), user_limit, games, &body);
+                let result = endpoint.post(
+                    ca_file.as_deref(),
+                    user_limit,
+                    games,
+                    tls_name.as_deref(),
+                    &body,
+                );
                 if let Err(error) = result {
                     logging::event(
                         Level::Warn,

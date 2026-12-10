@@ -124,6 +124,20 @@ impl Server {
             self.input_chat(id, &msg[1..len - 1]);
             return Ok(len);
         }
+        if mode == Mode::Lobby && matches!(cmd, 6 | 7) {
+            let room = self.room_mut(id).unwrap();
+            if room.stock_netplay == StockNetplay::Block && !room.players[&id].extended {
+                // Stock clients toggle these checkboxes locally, even before admission.
+                // Track the selections separately so they never enter the controller map.
+                let bit = 1 << (cmd - 3);
+                let p = room.player(id);
+                p.blocked_stock_pads ^= bit;
+                if p.blocked_stock_pads & bit != 0 {
+                    self.say(id, "notice.stock_controllers_blocked");
+                }
+                return Ok(len);
+            }
+        }
         if self.users[&id].restricted {
             self.say(id, "notice.use_nick_name_to_enter");
             return Ok(len);
@@ -196,6 +210,11 @@ impl Server {
             }
         }
         if mode == Mode::Lobby && cmd == 10 {
+            if self.room(id).unwrap().has_blocked_stock_pads() {
+                self.room_mut(id).unwrap().send(id, &[13])?;
+                self.say(id, "notice.stock_controllers_start_blocked");
+                return Ok(len);
+            }
             let rom = &msg[1..len - 1];
             let valid = !rom.is_empty()
                 && rom.len() <= 127

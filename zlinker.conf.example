@@ -32,6 +32,10 @@ ready=false
 lock_rom=true
 no_states=false
 
+# Stock ZSNES controllers 4 and 5 and rooms of more than 3 active players.
+# off allows both, warn allows with a chat warning, and block disables both.
+stock_netplay=off
+
 # List the allowed game modes. TCP and UDP here are direct game modes.
 modes=normal,chat,tcp,udp
 default_mode=normal
@@ -79,4 +83,6 @@ master_name=ZSNES server
 # master_url=https://directory.example.org/heartbeat
 # Optional trusted PEM for a private CA or self-signed certificate. Relative to this config.
 # master_ca_file=directory-ca.pem
+# DNS name covered by the netplay certificate for automatic registration.
+# master_hostname=play.example.org
 # A prearranged master_token is only needed for a registry-assigned DNS name.

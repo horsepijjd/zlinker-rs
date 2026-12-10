@@ -1,0 +1,20 @@
+# Pass this file to either server with --crypto-config.
+# off, all, or data (controller payloads in plaintext). All and Data support TCP and UDP.
+mode=off
+force=false
+show_user_encryption=false
+
+# Relative paths are resolved against this file.
+# certificate=server.pem
+# private_key=server.key
+# acme=acme.json
+
+# List methods in preference order, separated by commas.
+# Cipher choices: TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384,
+# TLS13_CHACHA20_POLY1305_SHA256
+preferred_ciphers=
+disallowed_ciphers=
+# Group choices: X25519MLKEM768, X25519, secp256r1, secp384r1
+# DTLS also supports SECP256R1MLKEM768 and SECP384R1MLKEM1024.
+preferred_groups=
+disallowed_groups=

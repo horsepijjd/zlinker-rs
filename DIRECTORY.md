@@ -10,11 +10,15 @@ master_name=Friday SNES
 master_url=https://directory.example.org/heartbeat
 ```
 
-ZLinker sends updates when the snapshot changes and at least every 20 seconds. ZBattle II removes the entry after 65 seconds without a heartbeat. Rustls checks the CA chain and hostname and supports TLS 1.2 and 1.3. It uses the Windows root store or a Linux system CA bundle by default. Configure `master_ca_file` for a private CA or use `SSL_CERT_FILE` as a default CA bundle. Relative paths in the configuration are resolved from the configuration file. Plain HTTP is available for local tests at `127.0.0.1` with an explicit port.
+ZLinker connects directly to the heartbeat URL and sends updates when the snapshot changes and at least every 20 seconds. ZBattle II removes the entry after 65 seconds without a heartbeat. Rustls checks the CA chain and hostname and supports TLS 1.2 and 1.3. It uses the Windows root store or a Linux system CA bundle by default. Configure `master_ca_file` for a private CA or use `SSL_CERT_FILE` as a default CA bundle. Relative paths in the configuration are resolved from the configuration file. Plain HTTP is available for local tests at `127.0.0.1` with an explicit port.
 
 ## Automatic registration
 
 Without a `master_token`, the directory probes the publisher's observed IP address at its advertised game-server TCP port. The port must be reachable from the directory. Use registry registration if a reverse proxy hides the publisher's source address.
+
+When TLS netplay is enabled, ZLinker signals support in its heartbeat. Set `master_hostname=play.example.org` to use a DNS certificate. The name must resolve to the publisher IP observed by ZBattle II. With no `master_hostname`, ZBattle II checks the observed IP against the certificate. For a registry entry, ZBattle II verifies the certificate against the `host` in the registry.
+
+ZBattle II can require a trusted certificate with `require_valid_zlinker_certificate` in its JSON configuration. The certificate in ZLinker's netplay encryption configuration must be valid for the advertised endpoint and chain to a root trusted by the directory. Forward the TCP port for the directory's TLS probe even if your players use DTLS.
 
 ## Registry registration
 

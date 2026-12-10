@@ -113,11 +113,35 @@ impl Server {
         let host = g.creator;
         let (udp, port) = g.direct.unwrap();
         let ip = self.users[&host].ip;
+        let host_policy = g.direct_encryption;
+        let guest_policy = self.users[&id].direct_encryption;
+        let (host_mode, host_forced) = host_policy.unwrap_or_default();
+        let (guest_mode, guest_forced) = guest_policy.unwrap_or_default();
+        let encrypted = if guest_forced {
+            guest_mode
+        } else if guest_policy.is_none() && !host_forced {
+            0
+        } else {
+            host_mode
+        };
+        if (host_forced && host_mode != encrypted)
+            || (encrypted != 0 && (host_policy.is_none() || guest_policy.is_none()))
+        {
+            self.tell(id, "DIRECT GAME ENCRYPTION REQUIREMENTS DO NOT MATCH");
+            return;
+        }
+        let mode = encrypted;
         let Some((nonce, _)) = keys() else { return };
-        self.view(host, &format!("PA {nonce}"));
+        if host_policy.is_some() {
+            self.view(host, &format!("PA {nonce} {mode}"));
+        } else {
+            self.view(host, &format!("PA {nonce}"));
+        }
+        let transport = if udp { "UDP" } else { "TCP" };
+        let mode = if guest_policy.is_some() { format!(" {mode}") } else { String::new() };
         self.view(
             id,
-            &format!("PK {} {ip} {port} {nonce}", if udp { "UDP" } else { "TCP" }),
+            &format!("PK {transport} {ip} {port} {nonce}{mode}"),
         );
         self.broker.pairs.insert(
             n,

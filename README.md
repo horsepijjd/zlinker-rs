@@ -4,7 +4,7 @@ ZLinker hosts public multiroom and private single-room ZSNES netplay over TCP an
 
 ## Build and run
 
-Use Rust 1.85 or newer and a native C toolchain for the Rustls `ring` provider. Run `cargo build --release --locked`. Run `target/release/zlinker-rs` for the public lobby or `target/release/zlinker-private` for one private room. On Windows, the executable names end in `.exe`. Set `--bind ADDRESS:PORT` to change the listener. The public default is `0.0.0.0:7845` and the private default is `127.0.0.1:7845`.
+Use Rust 1.85 or newer, CMake, and a native C toolchain. Run `git submodule update --init` and `cargo build --release --locked`. Run `target/release/zlinker-rs` for the public lobby or `target/release/zlinker-private` for one private room. On Windows, the executable names end in `.exe`. Set `--bind ADDRESS:PORT` to change the listener. The public default is `0.0.0.0:7845` and the private default is `127.0.0.1:7845`.
 
 If you downloaded a release archive, run either executable directly from the extracted directory.
 

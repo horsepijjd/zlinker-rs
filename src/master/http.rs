@@ -83,11 +83,13 @@ impl Endpoint {
         ca_file: Option<&Path>,
         user_limit: usize,
         games: usize,
+        tls_name: Option<&str>,
         body: &str,
     ) -> io::Result<()> {
+        let certificate = tls_name.map_or_else(String::new, |name| format!("X-ZLinker-TLS: {name}\r\n"));
         let request = format!(
             "POST {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: application/octet-stream\r\n\
-             X-ZBattle-Stats: {user_limit} {games}\r\nContent-Length: {}\r\n\r\n{body}",
+             X-ZBattle-Stats: {user_limit} {games}\r\n{certificate}Content-Length: {}\r\n\r\n{body}",
             self.target, self.authority, body.len(),
         );
         let socket = self.connect()?;

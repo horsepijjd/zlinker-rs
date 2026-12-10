@@ -11,10 +11,20 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - run: cargo test --locked
       - run: cargo build --release --locked
       - run: python -B test-messages.py
       - run: python -B test-logging.py
+      - name: Check secure netplay
+        shell: pwsh
+        run: |
+          $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
+          if (!$openssl -and $IsWindows) {
+            $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
+          }
+          python -B test-crypto.py --openssl $openssl
       - run: python -B benchmark_network.py --iterations 5
       - name: Package release candidate
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')

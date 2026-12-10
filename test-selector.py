@@ -227,7 +227,7 @@ def main():
                 sockets.append(s)
                 nick=b"HOST"+str(i).encode()
                 s.sendall(b"ID\xde138n\x01N"+nick+b"\0")
-                query(s,nick,b"/CREATE "+(name if i==9 else nick),b"CREATED #")
+                query(s,nick,b"/CREATE "+(name if i==9 else nick),b"\x38J\0")
             observer=sockets[0]
             p=native(["/TCCN2","HOST0",td,"::1"])
             h=wait(lambda:selector(p),"duplicate nickname client did not open")

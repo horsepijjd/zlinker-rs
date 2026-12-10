@@ -58,6 +58,14 @@ pub enum StartMode {
     None,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StockNetplay {
+    #[default]
+    Off,
+    Warn,
+    Block,
+}
+
 impl StartMode {
     pub fn name(self) -> &'static str {
         match self {
@@ -143,6 +151,7 @@ pub struct Config {
     pub max_user_name_length: usize,
     pub max_game_name_length: usize,
     pub max_games: usize,
+    pub stock_netplay: StockNetplay,
     pub modes: BTreeSet<String>,
     pub default_mode: GameMode,
     pub room_defaults: RoomSettings,
@@ -154,6 +163,7 @@ pub struct Config {
     pub rom_policy: String,
     pub master_url: Option<crate::master::Endpoint>,
     pub master_ca_file: Option<PathBuf>,
+    pub master_hostname: Option<String>,
     pub master_token: Option<String>,
     pub bad_name: String,
     pub motd: String,
@@ -191,6 +201,7 @@ impl Default for Config {
             max_user_name_length: 0,
             max_game_name_length: 0,
             max_games: 0,
+            stock_netplay: StockNetplay::Off,
             modes: ["NORMAL", "CHAT", "TCP", "UDP"].into_iter().map(String::from).collect(),
             default_mode: GameMode::Normal,
             room_defaults: RoomSettings::default(),
@@ -202,6 +213,7 @@ impl Default for Config {
             rom_policy: "off".into(),
             master_url: None,
             master_ca_file: None,
+            master_hostname: None,
             master_token: None,
             bad_name: "retry".into(),
             motd: String::new(),
@@ -277,6 +289,12 @@ impl Config {
                 "max_user_name_length" => c.max_user_name_length = v.parse()?,
                 "max_game_name_length" => c.max_game_name_length = v.parse()?,
                 "max_games" => c.max_games = v.parse()?,
+                "stock_netplay" => c.stock_netplay = match v {
+                    "off" => StockNetplay::Off,
+                    "warn" => StockNetplay::Warn,
+                    "block" => StockNetplay::Block,
+                    _ => return Err("stock_netplay must be off, warn or block".into()),
+                },
                 "modes" => {
                     c.modes = v.split(',').map(|mode| mode.trim().to_ascii_uppercase()).collect();
                     if c.modes.iter().any(|m| !matches!(m.as_str(), "NORMAL" | "CHAT" | "TCP" | "UDP")) {
@@ -303,6 +321,19 @@ impl Config {
                 }
                 "master_ca_file" => {
                     c.master_ca_file = (!v.is_empty()).then(|| path.with_file_name(v));
+                }
+                "master_hostname" => {
+                    if v.is_empty() {
+                        c.master_hostname = None;
+                    } else if v.len() <= 253
+                        && (v.parse::<std::net::IpAddr>().is_ok()
+                            || v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+                        && rustls::pki_types::ServerName::try_from(v).is_ok()
+                    {
+                        c.master_hostname = Some(v.into());
+                    } else {
+                        return Err("invalid master_hostname".into());
+                    }
                 }
                 "master_curl" => {} // Compatibility with configs from the curl publisher.
                 "master_token"

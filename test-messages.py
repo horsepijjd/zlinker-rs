@@ -44,14 +44,15 @@ def run(exe):
                     for form in (b"/HELP S", b"/HELP /S"):
                         command(form, b"LOCAL START HELP")
                     command(b"/HELP /Opengames", b"/O [PAGE] [FIELDS] LIST JOINABLE GAMES.")
-                    command(b"/CREATE FIXTURE", b"ROOM FIXTURE HAS NUMBER 0")
+                    command(b"/CREATE FIXTURE", b"\x38J")
                     for form in (b"/HELP S", b"/HELP /S"):
                         command(form, b"LOCAL START HELP")
                     for form in (b"/G ZR", b"/GAMES ZR"):
                         command(form, b"#0 FIXTURE")
                     for form in (b"/O", b"/OPENGAMES"):
                         command(form, b"NO MATCHING GAMES")
-                    command(b"/GAMEINFO", b"HOSTED BY TESTER")
+                    report = command(b"/GAMEINFO", b"HOSTED BY TESTER")
+                    assert b"ROOM FIXTURE HAS NUMBER" not in report
             finally:
                 server.kill()
     print("Verified welcome, help inside and outside a room, both aliases and dynamic overrides.")

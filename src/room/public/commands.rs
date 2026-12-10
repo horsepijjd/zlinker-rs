@@ -338,7 +338,14 @@ impl Server {
                 }
                 let p = &self.room(id).unwrap().players[&id];
                 let dest = &self.rooms[&Place::Game(n)];
-                if !p.extended && p.pads & (dest.occupied() | dest.disabled_pads) != 0 {
+                if dest.stock_netplay == StockNetplay::Block
+                    && dest.version == Some(self.users[&id].version)
+                    && self.games[&n].player_count() >= STOCK_PLAYER_LIMIT
+                {
+                    self.say(id, "notice.stock_players_blocked");
+                    return;
+                }
+                if !p.extended && p.pads & (dest.occupied() | dest.disabled_pads()) != 0 {
                     self.say(id, "notice.cannot_join_uncheck_the_occupied_controllers_first");
                     return;
                 }
@@ -449,8 +456,11 @@ impl Server {
                     } else { String::new() };
                     let uid = if role >= 1 { format!(" {}", self.message("reply.user_id", &[&u.uid])) } else { String::new() };
                     let address = if role == 2 { format!(" {}", u.ip) } else { String::new() };
-                    let s = self.message("reply.user", &[&self.name(other), &version_label(&u.version),
+                    let mut s = self.message("reply.user", &[&self.name(other), &version_label(&u.version),
                         &if u.udp { "UDP" } else { "TCP" }, &ping, &uid, &address]);
+                    if let Some(encryption) = self.connection_encryption.get(&other) {
+                        s.push_str(&format!(" ENCRYPTION {encryption}"));
+                    }
                     let access = self.access(other);
                     let location = self.location(other);
                     let access = self.message("reply.access", &[&access, &location]);
@@ -684,6 +694,19 @@ impl Server {
             });
             return;
         }
+        let warn_players = if command == "/P" && settings.max > STOCK_PLAYER_LIMIT {
+            let place = game.map_or(Place::Solo(id), Place::Game);
+            match self.rooms[&place].stock_netplay {
+                StockNetplay::Block => {
+                    self.say(id, "notice.stock_players_blocked");
+                    return;
+                }
+                StockNetplay::Warn => true,
+                StockNetplay::Off => false,
+            }
+        } else {
+            false
+        };
         let cfg = self.config.as_ref().unwrap();
         if command == "/STATE" && cfg.no_states && settings.states != "NONE" {
             self.say(id, "notice.invalid_or_disabled_room_setting");
@@ -724,6 +747,9 @@ impl Server {
         } else {
             self.users.get_mut(&id).unwrap().room_defaults = settings;
             self.say(id, "notice.session_default_updated");
+        }
+        if warn_players {
+            self.say(id, "notice.stock_players_warning");
         }
     }
     pub(super) fn set_save(&mut self, n: u32, owner: Option<Id>) {

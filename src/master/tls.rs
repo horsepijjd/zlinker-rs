@@ -32,7 +32,7 @@ pub(super) fn connect(
     Ok(StreamOwned::new(client, socket))
 }
 
-fn trusted_roots(ca_file: Option<&Path>) -> io::Result<RootCertStore> {
+pub(crate) fn trusted_roots(ca_file: Option<&Path>) -> io::Result<RootCertStore> {
     let env_file = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from);
     let roots = match ca_file.or(env_file.as_deref()) {
         Some(path) => pem_roots(path),

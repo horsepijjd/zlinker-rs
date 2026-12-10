@@ -1,6 +1,6 @@
 # Deploy ZLinker
 
-Use the release binaries or build from this checkout with Rust 1.85 or newer and a native C toolchain for the Rustls `ring` provider.
+Use the release binaries or build with Rust 1.85 or newer, CMake, and a native C toolchain. Initialize the pinned wolfSSL source with `git submodule update --init`.
 
 | Executable | Default address | Purpose |
 | --- | --- | --- |
@@ -8,6 +8,16 @@ Use the release binaries or build from this checkout with Rust 1.85 or newer and
 | `zlinker-private` | `127.0.0.1:7845` | Private single room |
 
 Both bind TCP and UDP on the selected port. Allow both protocols through host and upstream firewalls for clients using either transport. If both instances run on one machine, use separate ports. The commands below deploy the public lobby. Use `zlinker-private --bind 0.0.0.0:7845` in its place for a single room on a reachable interface. Use room credentials in the public lobby if you need to restrict room access.
+
+## Encrypted netplay
+
+Pass `--crypto-config /path/to/crypto.conf` to either executable. Set `mode=all` to enable TLS 1.3 on TCP and DTLS 1.3 on UDP using the existing port. The default `mode=off` accepts the original protocol. With `mode=all`, `force=true` requires encryption and `force=false` lets legacy clients connect as well. Set `show_user_encryption=true` to include the connection details in `/INFO`.
+
+Clients can use `mode=data` to protect lobby, cartridge and save transfers while sending controller payloads in plaintext. TCP Data uses TLS 1.3 for control and a second TCP connection from a separate client source port to the same server port. The connections pair using a one-time token delivered over TLS. UDP Data uses DTLS 1.3 on the game port. With `force=true`, the game listener requires Data mode. With `force=false`, it also accepts All mode and legacy clients.
+
+Set `certificate` to a PEM certificate chain and `private_key` to its PEM key. You can combine both in the certificate file and omit `private_key`. For managed certificates, set `acme` to an ACME JSON settings file, using [acme.json.example](acme.json.example) as a starting point. HTTP-01 requires the certificate domain to resolve to the server and inbound TCP port 80 to reach the challenge listener. Use `http_port` if forwarding port 80 to a different local port. The server checks for updated PEM files every 15 seconds.
+
+Set `preferred_ciphers`, `disallowed_ciphers`, `preferred_groups` and `disallowed_groups` in [crypto.conf.example](crypto.conf.example). Both transports offer X25519MLKEM768 by default. The P-256 and P-384 hybrids are available for DTLS. AWS-LC handles TCP and HTTPS and wolfSSL handles DTLS.
 
 ## Linux
 
